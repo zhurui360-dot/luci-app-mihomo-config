@@ -1,0 +1,12 @@
+# 路由器上跑的必须是 LF，CRLF 会让 sh 直接炸
+* text=auto eol=lf
+
+*.sh    text eol=lf
+*.js    text eol=lf
+*.json  text eol=lf
+Makefile text eol=lf
+LICENSE  text eol=lf
+
+*.png binary
+*.gz  binary
+*.zip binary

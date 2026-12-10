@@ -1,0 +1,428 @@
+#!/bin/sh
+# rpcd 插件 — luci.mihomo_config
+# rpcd 只扫描 /usr/libexec/rpcd/ 顶层，必须是可执行的 shell/lua 插件
+# 协议: <plugin> list          -> 输出方法表
+#       <plugin> call <method> -> stdin 收 JSON 参数, stdout 输出 {"result": ...}
+
+. /usr/share/libubox/jshn.sh
+
+DIR=/etc/mihomo/profiles
+CFG=mihomo_config
+MANAGER=/usr/bin/mihomo-config.sh
+KERNEL=/usr/bin/mihomo-kernel.sh
+DASH=/usr/bin/mihomo-dashboard.sh
+
+mkdir -p "$DIR"
+
+cfg_get() {
+	uci -q get "$CFG.@mihomo_config[0].$1"
+}
+
+api_url() {
+	a=$(cfg_get api)
+	[ -z "$a" ] && a="http://127.0.0.1:9090/configs?force=true"
+	echo "$a"
+}
+
+valid_name() {
+	echo "$1" | grep -Eq '^[A-Za-z0-9._-]+\.ya?ml$'
+}
+
+is_running() {
+	pidof mihomo >/dev/null 2>&1 && return 0
+	pgrep -f '/etc/mihomo' >/dev/null 2>&1 && return 0
+	return 1
+}
+
+# ---------- 方法实现 ----------
+
+m_status() {
+	local running=0 pid="" ver="" auto=0
+	is_running && running=1
+	pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
+	[ -x /usr/bin/mihomo ] && ver=$(/usr/bin/mihomo -v 2>/dev/null | head -1)
+	[ -f /etc/rc.d/S99mihomo ] && auto=1
+
+	json_init
+	json_add_object "result"
+	json_add_boolean "running" "$running"
+	json_add_boolean "autostart" "$auto"
+	json_add_string "pid" "$pid"
+	json_add_string "version" "$ver"
+	json_add_string "dir" "$DIR"
+	json_close_object
+	json_dump
+}
+
+m_files() {
+	json_init
+	json_add_object "result"
+	json_add_array "files"
+	local f n sz mt
+	for f in "$DIR"/*; do
+		[ -f "$f" ] || continue
+		n=$(basename "$f")
+		sz=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+		mt=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)
+		json_add_object ""
+		json_add_string "name" "$n"
+		json_add_string "size" "${sz:-0}"
+		json_add_string "mtime" "${mt:-}"
+		json_close_object
+	done
+	json_close_array
+	json_close_object
+	json_dump
+}
+
+m_read() {
+	local name content
+	json_get_var name name
+	if ! valid_name "$name"; then
+		json_init; json_add_object "result"
+		json_add_string "error" "非法文件名"
+		json_close_object; json_dump; return
+	fi
+	if [ ! -f "$DIR/$name" ]; then
+		json_init; json_add_object "result"
+		json_add_string "error" "文件不存在"
+		json_close_object; json_dump; return
+	fi
+	content=$(cat "$DIR/$name")
+	json_init
+	json_add_object "result"
+	json_add_string "name" "$name"
+	json_add_string "content" "$content"
+	json_close_object
+	json_dump
+}
+
+m_write() {
+	local name content tmp
+	json_get_var name name
+	json_get_var content content
+	if ! valid_name "$name"; then
+		json_init; json_add_object "result"
+		json_add_string "error" "非法文件名"
+		json_close_object; json_dump; return
+	fi
+	tmp="$DIR/.$name.tmp.$$"
+	printf '%s\n' "$content" > "$tmp" || {
+		json_init; json_add_object "result"
+		json_add_string "error" "写入失败"
+		json_close_object; json_dump; rm -f "$tmp"; return
+	}
+	mv "$tmp" "$DIR/$name"
+	json_init
+	json_add_object "result"
+	json_add_boolean "ok" 1
+	json_add_string "msg" "已保存 $name ($(wc -c < "$DIR/$name" | tr -d ' ') 字节)"
+	json_close_object
+	json_dump
+}
+
+m_apply() {
+	local name out rc
+	json_get_var name name
+	out=$("$MANAGER" apply "$name" 2>&1)
+	rc=$?
+	json_init
+	json_add_object "result"
+	if [ $rc -eq 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_del() {
+	local name out
+	json_get_var name name
+	out=$("$MANAGER" delete "$name" 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_boolean "ok" 1
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_svc() {
+	local action out rc
+	json_get_var action action
+	case "$action" in
+		start|stop|restart|reload|enable|disable) ;;
+		*) action="status" ;;
+	esac
+	out=$(/etc/init.d/mihomo "$action" 2>&1)
+	rc=$?
+	case "$action" in
+		enable)  uci -q set "$CFG.@mihomo_config[0].enabled=1"; uci -q commit "$CFG" ;;
+		disable) uci -q set "$CFG.@mihomo_config[0].enabled=0"; uci -q commit "$CFG" ;;
+	esac
+	json_init
+	json_add_object "result"
+	if [ $rc -eq 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_getcfg() {
+	local secret src
+	secret=$(cfg_get secret)
+	src="uci"
+	if [ -z "$secret" ] && [ -f /etc/mihomo/config.yaml ]; then
+		secret=$(sed -n 's/^secret:[[:space:]]*//p' /etc/mihomo/config.yaml 2>/dev/null | head -1 | tr -d '"')
+		[ -n "$secret" ] && src="config"
+	fi
+	[ -z "$secret" ] && src="none"
+
+	json_init
+	json_add_object "result"
+	json_add_string "secret" "$secret"
+	json_add_string "secret_source" "$src"
+	json_close_object
+	json_dump
+}
+
+m_setcfg() {
+	local secret
+	json_get_var secret secret
+
+	uci -q set "$CFG.@mihomo_config[0].secret=$secret"
+	uci -q commit "$CFG"
+
+	json_init
+	json_add_object "result"
+	json_add_boolean "ok" 1
+	json_add_string "msg" "设置已保存"
+	json_close_object
+	json_dump
+}
+
+
+m_kernel_info() {
+	local out
+	out=$("$KERNEL" info 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_string "info" "$out"
+	json_close_object
+	json_dump
+}
+
+m_kernel_check() {
+	local out
+	out=$("$KERNEL" check 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_string "out" "$out"
+	json_close_object
+	json_dump
+}
+
+m_kernel_install() {
+	local ver mode url file out rc f
+	json_get_var ver ver
+	json_get_var mode mode
+	json_get_var url url
+	json_get_var file file
+	[ -z "$ver" ] && ver="release"
+	case "$mode" in
+		mirror)
+			[ -n "$url" ] || { json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "缺少下载地址"; json_close_object; json_dump; return; }
+			out=$("$KERNEL" mirror "$url" "$ver" 2>&1); rc=$?
+			;;
+		upload)
+			# 浏览器上传落到 /etc/luci-uploads/（cgi-io 的 ACL 只允许这里），
+			# 这里只认裸文件名，搬进内核目录后再走 local 流程
+			[ -n "$file" ] || { json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "缺少文件名"; json_close_object; json_dump; return; }
+			case "$file" in
+				*/*|.*) json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "非法文件名"; json_close_object; json_dump; return ;;
+			esac
+			src="/etc/luci-uploads/$file"
+			[ -f "$src" ] || { json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "上传文件不存在: $file"; json_close_object; json_dump; return; }
+			mkdir -p /etc/mihomo/kernel-downloads
+			if ! cp -f "$src" "/etc/mihomo/kernel-downloads/$file"; then
+				json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "复制到内核目录失败"; json_close_object; json_dump; return
+			fi
+			rm -f "$src"
+			out=$("$KERNEL" local "/etc/mihomo/kernel-downloads/$file" 2>&1); rc=$?
+			rm -f "/etc/mihomo/kernel-downloads/$file"
+			;;
+		local)
+			# 只允许从下载缓存目录取，挡住路径穿越
+			case "$file" in
+				*/*|.*) json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "非法文件名"; json_close_object; json_dump; return ;;
+			esac
+			f="/etc/mihomo/kernel-downloads/$file"
+			[ -f "$f" ] || { json_init; json_add_object "result"; json_add_boolean "ok" 0; json_add_string "msg" "文件不存在"; json_close_object; json_dump; return; }
+			out=$("$KERNEL" local "$f" 2>&1); rc=$?
+			;;
+		*)
+			out=$("$KERNEL" official "$ver" 2>&1); rc=$?
+			;;
+	esac
+	json_init
+	json_add_object "result"
+	if [ $rc -eq 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_kernel_rollback() {
+	local out rc
+	out=$("$KERNEL" rollback 2>&1); rc=$?
+	json_init
+	json_add_object "result"
+	if [ $rc -eq 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_kernel_backups() {
+	local out
+	out=$("$KERNEL" list 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_string "data" "$out"
+	json_close_object
+	json_dump
+}
+
+# ---------- 面板(zashboard) ----------
+
+m_ui_info() {
+	local out
+	out=$("$DASH" info 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_string "info" "$out"
+	json_close_object
+	json_dump
+}
+
+m_ui_check() {
+	local out
+	out=$("$DASH" check 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_string "out" "$out"
+	json_close_object
+	json_dump
+}
+
+m_ui_install() {
+	local out rc
+	# 面板只做「装 GitHub 最新版」：不吃版本号、不吃本地上传。
+	# 少两条参数路径就少两种被玩坏的方式，反正回滚有单独的 ui_rollback。
+	out=$("$DASH" install latest 2>&1); rc=$?
+	json_init
+	json_add_object "result"
+	if [ $rc -eq 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_ui_rollback() {
+	local out rc
+	out=$("$DASH" rollback 2>&1); rc=$?
+	json_init
+	json_add_object "result"
+	if [ $rc -eq 0 ]; then json_add_boolean "ok" 1; else json_add_boolean "ok" 0; fi
+	json_add_string "msg" "$out"
+	json_close_object
+	json_dump
+}
+
+m_ui_backups() {
+	local out
+	out=$("$DASH" list 2>&1)
+	json_init
+	json_add_object "result"
+	json_add_string "data" "$out"
+	json_close_object
+	json_dump
+}
+
+# ---------- 入口 ----------
+
+case "$1" in
+list)
+	json_init
+	# 空签名 = 不接受任何参数；必须显式声明参数名，否则 ubus 会过滤掉传入字段
+	json_add_object "status";  json_close_object
+	json_add_object "files";   json_close_object
+	json_add_object "read"
+		json_add_string "name" ""
+		json_close_object
+	json_add_object "write"
+		json_add_string "name" ""
+		json_add_string "content" ""
+		json_close_object
+	json_add_object "apply"
+		json_add_string "name" ""
+		json_close_object
+	json_add_object "del"
+		json_add_string "name" ""
+		json_close_object
+	json_add_object "svc"
+		json_add_string "action" ""
+		json_close_object
+	json_add_object "getcfg";  json_close_object
+	json_add_object "setcfg"
+		json_add_string "secret" ""
+		json_close_object
+	json_add_object "kernel_info";  json_close_object
+	json_add_object "kernel_check"; json_close_object
+	json_add_object "kernel_install"
+		json_add_string "ver" ""
+		json_add_string "mode" ""
+		json_add_string "url" ""
+		json_add_string "file" ""
+		json_close_object
+	json_add_object "kernel_rollback"; json_close_object
+	json_add_object "kernel_backups"; json_close_object
+	json_add_object "ui_info"; json_close_object
+	json_add_object "ui_check"; json_close_object
+	json_add_object "ui_install"; json_close_object
+	json_add_object "ui_rollback"; json_close_object
+	json_add_object "ui_backups"; json_close_object
+	json_dump
+	;;
+call)
+	json_load "$(cat)"
+	case "$2" in
+		status)  m_status ;;
+		files)   m_files ;;
+		read)    m_read ;;
+		write)   m_write ;;
+		apply)   m_apply ;;
+		del)     m_del ;;
+		svc)     m_svc ;;
+		getcfg)  m_getcfg ;;
+		setcfg)  m_setcfg ;;
+		kernel_info)     m_kernel_info ;;
+		kernel_check)    m_kernel_check ;;
+		kernel_install)  m_kernel_install ;;
+		kernel_rollback) m_kernel_rollback ;;
+		kernel_backups)  m_kernel_backups ;;
+		ui_info)      m_ui_info ;;
+		ui_check)     m_ui_check ;;
+		ui_install)   m_ui_install ;;
+		ui_rollback)  m_ui_rollback ;;
+		ui_backups)   m_ui_backups ;;
+		*)
+			json_init; json_add_object "result"
+			json_add_string "error" "unknown method: $2"
+			json_close_object; json_dump
+			;;
+	esac
+	;;
+*)
+	echo '{"result":{"error":"usage: luci.mihomo_config list|call <method>"}}'
+	;;
+esac

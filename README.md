@@ -1,0 +1,148 @@
+# luci-app-mihomo-config
+
+OpenWrt / iStoreOS 上的 mihomo（Clash.Meta）管理插件。装完之后在 LuCI 里能管理多份配置、启停内核、在线升级内核、在线升级 Web 面板。
+
+## 一键安装
+
+```sh
+wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/quick-install.sh | sh
+```
+
+它会自己做完这些事：
+
+1. **识别设备** —— 发行版、CPU 架构（含 ARM 浮点 ABI 变体）、包管理器、剩余空间
+2. **补依赖** —— `curl unzip gzip tar ca-bundle`，按 `apk` / `opkg` 自动选
+3. **装插件** —— 顺手清理旧版 `misub_update`，迁移旧配置目录
+4. **装内核** —— 自动下载匹配本机架构的 mihomo 二进制
+5. **装面板** —— 自动下载 zashboard 最新版
+6. **生成配置** —— 只在完全没有 `config.yaml` 时生成一份能跑的最小配置
+7. **自检** —— 逐项检查并打印结果
+
+幂等，重复跑不会覆盖你的 `config.yaml` / `profiles/`，也不会堆重复备份。
+
+### 参数
+
+```sh
+./quick-install.sh                 # 插件 + 内核 + 面板
+./quick-install.sh --check         # 只体检，不改系统
+./quick-install.sh --channel alpha # 内核走测试版通道
+./quick-install.sh --no-core       # 只装插件
+./quick-install.sh --no-ui         # 不装面板
+./quick-install.sh --offline DIR   # 离线：从 DIR 里的 .gz/.zip 装
+./quick-install.sh --proxy URL     # 走代理下载
+```
+
+## 功能
+
+- 多份 mihomo YAML 的查看 / 编辑 / 上传 / 一键切换（`PUT /configs` 热加载不断流）
+- mihomo 启停 / 重启 / 开机自启
+- 内核在线下载 / 升级 / 回滚，只选通道：`release`（最新 `vX.Y.Z`）或 `alpha`（滚动预发布）
+- zashboard 面板在线下载 / 升级 / 回滚，只装最新正式版
+- 查版本不碰 `api.github.com`（匿名只有 60 次/小时），改读 302 Location 和 expanded_assets HTML，零配额
+
+## 架构支持
+
+`mihomo` 官方只发 `linux-amd64` / `linux-arm64` / `linux-armv7` / `linux-armv6` / `linux-armv5` 等固定几种包。插件按下面的顺序识别设备再映射：
+
+```
+/etc/openwrt_release 的 DISTRIB_ARCH
+  → opkg print-architecture
+    → /tmp/sysinfo/board_name 关键词
+      → uname -m
+```
+
+| 设备架构 | 装的包 | 备注 |
+|---|---|---|
+| `x86_64` | `linux-amd64-v1/v2/compatible` | 按 CPU 的 AVX2/AVX512 能力裁剪，老 Atom 不会误装 v3 然后 SIGILL |
+| `i386` | `linux-386` | |
+| `aarch64*` | `linux-arm64` | arm64 ABI 强制硬浮点，无浮点变体 |
+| `arm_cortex-a5/a7/a8/a9/a12/a15/a17`、`arm_mpcore` | `linux-armv7` → `linux-armv6` | |
+| `arm_cortex-a53/a55/a72/a73/a76/a78` | `linux-armv7` → `linux-armv6` | 64 位核跑 32 位系统（如 rk3328 32 位固件） |
+| `arm_arm1176*`、`arm_arm11*`、`arm_bcm2708/2835`、`arm_armv6*` | `linux-armv6` → `linux-armv5` | |
+| `arm_arm926*`、`arm_xscale`、`arm_920t/926t`、`arm_armeb` | `linux-armv6` → `linux-armv5` | |
+| 其它 `arm_*` | `linux-armv7` → `linux-armv6` | 软浮点则直接走 `armv6` |
+| `mipsel_*` / `mips_*` | `linux-mipsle-*` / `linux-mips-*` | softfloat / hardfloat 都列 |
+| `mips64el_*` / `mips64_*` | `linux-mips64le` / `linux-mips64` | |
+| `riscv64*` | `linux-riscv64` | |
+| `loongarch64*` | `linux-loong64-abi1/abi2` | |
+
+浮点能力判定（决定 armv7 还是软浮点 armv6）：
+
+```
+/proc/cpuinfo 的 Features（vfp / vfpv3 / vfpv4 / neon）
+  → /lib/ld-musl-armhf.so.1（硬）vs /lib/ld-musl-arm.so.1（软）
+    → /lib/ld-linux-armhf.so.3
+```
+
+自查：
+
+```sh
+mihomo-kernel.sh info      # arch / arch_desc / candidates
+sh arm_matrix_test.sh      # 26 条架构映射断言，离线可跑
+```
+
+## 命令行
+
+```sh
+# 内核
+mihomo-kernel.sh info
+mihomo-kernel.sh check
+mihomo-kernel.sh install release      # 最新正式版
+mihomo-kernel.sh install alpha        # 最新测试版
+mihomo-kernel.sh install v1.19.33     # 指定 tag
+mihomo-kernel.sh mirror <ver> <url>
+mihomo-kernel.sh local /path/mihomo.gz
+mihomo-kernel.sh rollback
+mihomo-kernel.sh list
+
+# 面板
+mihomo-dashboard.sh info
+mihomo-dashboard.sh check
+mihomo-dashboard.sh install latest
+mihomo-dashboard.sh install v3.29.0
+mihomo-dashboard.sh upload dist.zip
+mihomo-dashboard.sh local /path/x.zip
+mihomo-dashboard.sh rollback
+mihomo-dashboard.sh list
+```
+
+## 目录
+
+| 路径 | 说明 |
+|---|---|
+| `/etc/mihomo/config.yaml` | 主配置（安装脚本不覆盖已有文件） |
+| `/etc/mihomo/profiles/` | 多配置仓库，LuCI 里切换 |
+| `/etc/mihomo/kernel-backup/` | 内核备份，同 md5 自动复用，最多 3 份 |
+| `/etc/mihomo/kernel-downloads/` | 内核下载缓存 |
+| `/etc/mihomo/ui/` | 面板目录（由 `external-ui` 决定） |
+| `/etc/mihomo/ui-backup/` | 面板备份（tar.gz，install 留 4 份 / rollback 留 1 份） |
+| `/etc/mihomo/dashboard-meta` | 面板版本记录 |
+
+## 从源码编译
+
+```sh
+# 把本仓库放到 OpenWrt SDK 的 package/luci-app-mihomo-config
+make menuconfig   # LuCI -> Applications -> luci-app-mihomo-config
+make package/luci-app-mihomo-config/compile V=s
+```
+
+依赖：`+curl +ca-bundle`
+
+## 卸载
+
+```sh
+rm -f /usr/bin/mihomo-config.sh /usr/bin/mihomo-kernel.sh \
+      /usr/bin/mihomo-dashboard.sh \
+      /usr/libexec/rpcd/luci.mihomo_config \
+      /usr/share/luci/menu.d/luci-app-mihomo-config.json \
+      /usr/share/rpcd/acl.d/luci-app-mihomo-config.json \
+      /www/luci-static/resources/view/mihomo_config.js \
+      /etc/config/mihomo_config
+/etc/init.d/rpcd restart
+```
+
+内核、面板、`/etc/mihomo` 下的配置与备份不会自动删。
+
+## License
+
+MIT

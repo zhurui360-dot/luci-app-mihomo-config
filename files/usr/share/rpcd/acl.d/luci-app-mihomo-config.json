@@ -1,0 +1,25 @@
+{
+	"luci-app-mihomo-config": {
+		"description": "Grant access to the mihomo config / kernel / dashboard manager",
+		"read": {
+			"ubus": {
+				"luci.mihomo_config": [
+					"status", "files", "read", "getcfg",
+					"kernel_info", "kernel_check", "kernel_backups",
+					"ui_info", "ui_check", "ui_backups"
+				]
+			},
+			"uci": [ "mihomo_config" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.mihomo_config": [
+					"write", "apply", "del", "svc", "setcfg",
+					"kernel_install", "kernel_rollback",
+					"ui_install", "ui_rollback"
+				]
+			},
+			"uci": [ "mihomo_config" ]
+		}
+	}
+}

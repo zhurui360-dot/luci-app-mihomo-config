@@ -1,0 +1,10 @@
+{
+    "admin/services/mihomo_config": {
+        "title": "mihomo 管理",
+        "order": 80,
+        "action": {
+            "type": "view",
+            "path": "mihomo_config"
+        }
+    }
+}

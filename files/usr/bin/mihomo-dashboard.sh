@@ -1,0 +1,601 @@
+#!/bin/sh
+# mihomo-dashboard.sh — mihomo 内置面板(zashboard) 下载 / 升级 / 回滚
+# 子命令:
+#   info                      输出当前面板状态(JSON)
+#   check                     查询 GitHub 最新版本(JSON)
+#   install <ver|latest>      下载并安装(自动备份旧面板), 完成后自动重启 mihomo
+#   local <path>              从本机已有 zip/tar.gz 包安装(离线)
+#   upload <name>             从 /etc/luci-uploads 取浏览器上传的 zip 安装
+#   rollback                  回滚到上一次 install 前的备份
+#   list                      列出面板备份
+#
+# 面板目录由 mihomo 配置里的 external-ui 决定:
+#   external-ui: ui        -> /etc/mihomo/ui    (相对 mihomo 工作目录)
+#   external-ui: /srv/ui   -> /srv/ui           (绝对路径)
+#
+# 备份不占额外空间：优先用硬链接（同分区），失败再退回复制。
+
+META_DIR=/etc/mihomo
+META="$META_DIR/dashboard-meta"
+BK="$META_DIR/ui-backup"
+WORK="$META_DIR/ui-downloads"
+UPLOADS=/etc/luci-uploads
+LOCK=/var/lock/mihomo-dashboard.lock
+PROXY="${MIHOMO_CFG_PROXY:-}"
+
+GH_REPO=Zephyruso/zashboard
+# 路由器上装哪个包体积最合适：不带字体的最小包（2.8M），字体走浏览器本机
+GH_ASSET="${MIHOMO_CFG_UI_ASSET:-dist-no-fonts.zip}"
+GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/https://github.com https://gh-proxy.com/https://github.com}"
+
+mkdir -p "$META_DIR" "$BK" "$WORK"
+
+# ---------- 工具 ----------
+
+curl_gh() {
+	if [ -n "$PROXY" ]; then
+		curl -sSL --connect-timeout 10 --max-time 600 -x "$PROXY" --retry 2 "$@"
+	else
+		curl -sSL --connect-timeout 10 --max-time 600 --retry 2 "$@"
+	fi
+}
+
+curl_head() {
+	if [ -n "$PROXY" ]; then
+		curl -sI --connect-timeout 10 --max-time 25 -x "$PROXY" "$@"
+	else
+		curl -sI --connect-timeout 10 --max-time 25 "$@"
+	fi
+}
+
+json_esc() {
+	echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
+}
+
+# 从 mihomo 配置里读 external-ui，解析成绝对路径
+ui_dir() {
+	cfg="$META_DIR/config.yaml"
+	[ -f "$cfg" ] || { echo "$META_DIR/ui"; return; }
+	u=$(sed -n 's/^[[:space:]]*external-ui:[[:space:]]*//p' "$cfg" 2>/dev/null | head -1 \
+		| sed 's/[[:space:]]#.*$//' | tr -d '"' | tr -d "'" | sed 's/[[:space:]]*$//')
+	[ -z "$u" ] && { echo ""; return; }
+	case "$u" in
+		/*) echo "$u" ;;
+		*)  echo "$META_DIR/$u" ;;
+	esac
+}
+
+# 取最新正式版 tag。不碰 api.github.com —— 匿名 API 只有 60 次/小时，
+# 点几下「检查最新版」就 403 rate limit（镜像转发的是同一个受限出口，救不了）。
+# 读 releases/latest 的 302 Location 即可，纯网页跳转，零配额消耗。
+#
+# 重试两轮：首次装插件时 curl 刚起来 DNS 可能还没热，单次失败会让整个
+# 面板安装白跑（实测在 iStoreOS 上偶发）。302 是幂等请求，重试零成本。
+latest_ver() {
+	round=1
+	while [ "$round" -le 2 ]; do
+		for base in $GH_DOWNLOAD_BASES; do
+			tag=$(curl_head -o /dev/null -w '%{redirect_url}' \
+				"${base}/${GH_REPO}/releases/latest" 2>/dev/null \
+				| sed -n 's#.*/releases/tag/##p' | head -1)
+			[ -n "$tag" ] && { echo "$tag"; return 0; }
+		done
+		round=$((round + 1))
+		[ "$round" -le 2 ] && sleep 1
+	done
+	return 0
+}
+
+# 当前装的是哪个版本：安装时写入 meta；没写过就从 sw.js/index.html 里猜不出来，
+# 只能标 unknown
+meta_get() {
+	[ -f "$META" ] || return 0
+	sed -n "s/^$1://p" "$META" | head -1
+}
+
+ui_ver_now() {
+	v=$(meta_get ver)
+	[ -n "$v" ] && { echo "$v"; return; }
+
+	# meta 没写过（比如插件第一次接管已有的面板），尽力从静态文件里认一下：
+	# zashboard 的 assets 目录名带 hash，但 index.html 里的 <script src> 能看出 build；
+	# 认不出来就退成 build@日期，比 unknown 有信息量
+	d=$(ui_dir)
+	if [ -f "$d/index.html" ]; then
+		mt=$(date -r "$d/index.html" '+%Y%m%d' 2>/dev/null)
+		echo "legacy@${mt:-unknown}"
+		return
+	fi
+	echo ""
+}
+
+ui_file_count() {
+	d="$1"
+	[ -d "$d" ] || { echo 0; return; }
+	find "$d" -type f 2>/dev/null | wc -l | tr -d ' '
+}
+
+ui_size_kb() {
+	d="$1"
+	[ -d "$d" ] || { echo 0; return; }
+	du -sk "$d" 2>/dev/null | awk '{print $1}'
+}
+
+usage() {
+	echo "usage: mihomo-dashboard.sh <info|check|install [tag|latest]|local|upload|rollback|list> [...]"
+}
+
+# ---------- info ----------
+
+cmd_info() {
+	d=$(ui_dir)
+	ver=$(ui_ver_now)
+	[ -z "$ver" ] && [ -f "$d/index.html" ] && ver="unknown"
+	installed=0
+	[ -f "$d/index.html" ] && installed=1
+	conf=$(sed -n 's/^[[:space:]]*external-ui:[[:space:]]*//p' "$META_DIR/config.yaml" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')
+	[ -z "$conf" ] && conf="(未配置)"
+
+	n=$(ui_file_count "$d")
+	kb=$(ui_size_kb "$d")
+	last_bk=$(ls -1 "$BK"/ui-*.tar.gz 2>/dev/null | sort | tail -1)
+	last_bk=$(basename "${last_bk:-}" 2>/dev/null)
+
+	printf '{'
+	printf '"installed":%s,' "$installed"
+	printf '"version":"%s",' "$(json_esc "$ver")"
+	printf '"dir":"%s",' "$(json_esc "$d")"
+	printf '"external_ui":"%s",' "$(json_esc "$conf")"
+	printf '"files":"%s",' "$n"
+	printf '"size_kb":"%s",' "$kb"
+	printf '"asset":"%s",' "$(json_esc "$GH_ASSET")"
+	printf '"backup":"%s",' "$(json_esc "$last_bk")"
+	printf '"install_time":"%s",' "$(json_esc "$(meta_get time)")"
+	printf '"url":""'
+	printf '}'
+}
+
+# ---------- check ----------
+
+cmd_check() {
+	tag=$(latest_ver)
+	if [ -z "$tag" ]; then
+		printf '{"ok":false,"error":"取不到最新版 tag（GitHub 不可达，换个镜像源再试）"}\n'
+		exit 0
+	fi
+	cur=$(ui_ver_now)
+	printf '{"ok":true,"tag":"%s","current":"%s","asset":"%s","repo":"%s","latest_url":"https://github.com/%s/releases/latest"}\n' \
+		"$(json_esc "$tag")" "$(json_esc "$cur")" "$(json_esc "$GH_ASSET")" \
+		"$GH_REPO" "$GH_REPO"
+}
+
+# ---------- 安装核心 ----------
+
+# 校验解压目录像不像一个 zashboard 面板
+ui_valid() {
+	[ -f "$1/index.html" ] || return 1
+	grep -qi 'zashboard\|clash' "$1/index.html" 2>/dev/null && return 0
+	[ -d "$1/assets" ] && return 0
+	return 1
+}
+
+# 备份面板：打 tar.gz 存。
+#
+# 为什么不用硬链接 / 不用 cp -a：
+#   - iStoreOS 根是 overlayfs，面板原本在只读 lowerdir，ln 到 upperdir 直接
+#     Cross-device link 失败（实测 307 个文件全挂），硬链接省空间完全走不通；
+#   - cp -a 整树要 12.3M，两份备份就吃掉 25M overlay 空间，没必要。
+# tar -czf 12.3M -> 约 3.5M，且系统自带 tar/gzip，不依赖 zip 命令
+# （这台机器没装 zip，只有 unzip）。
+backup_ui() {
+	src="$1"; v="${2:-}"; origin="${3:-install}"
+	[ -d "$src" ] || return 0
+	ts=$(date +%Y%m%d-%H%M%S)
+	[ -z "$v" ] && v=$(ui_ver_now)
+	[ -z "$v" ] && v="legacy"
+	# 文件名里的 ':' 在 Windows 解压时是非法字符，统一换掉
+	v=$(echo "$v" | tr ':/' '__')
+	bkname="ui-${v}-$ts"
+	mkdir -p "$WORK"
+	tmz="$WORK/.bk.$$.tar.gz"
+	rm -f "$tmz"
+	if ! (cd "$src" && tar -czf "$tmz" . ); then
+		rm -f "$tmz"
+		echo "ERROR: 备份旧面板失败 (tar)"
+		return 1
+	fi
+	[ -s "$tmz" ] || { rm -f "$tmz"; echo "ERROR: 备份文件为空"; return 1; }
+	# 内容级去重：回滚链会把同一版反复备份（实测出现过 3 份 v3.29.0，白吃 8M
+	# overlay），版本号相同且 md5 相同就直接复用旧备份，不再落盘。
+	# 只跟同 origin 的备份比 —— 拿 rollback 态的备份当 install 态用会让回滚链断掉。
+	nmd5=$(md5sum "$tmz" 2>/dev/null | cut -d' ' -f1)
+	if [ -n "$nmd5" ]; then
+		for f in "$BK"/ui-*.tar.gz; do
+			[ -f "$f" ] || continue
+			[ "$(bk_ver "$f")" = "$v" ] || continue
+			[ "$(cat "${f%.tar.gz}.src" 2>/dev/null | head -1)" = "$origin" ] || continue
+			omd5=$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)
+			if [ -n "$omd5" ] && [ "$nmd5" = "$omd5" ]; then
+				rm -f "$tmz"
+				# stdout 只留给调用方捕获的备份路径，别加任何提示文字
+				echo "$f"
+				return 0
+			fi
+		done
+	fi
+	mv -f "$tmz" "$BK/$bkname.tar.gz" || { rm -f "$tmz"; echo "ERROR: 备份落盘失败"; return 1; }
+	# 记一笔来源：rollback 时要跳过「由回滚产生的备份」，否则会在两份备份间反复弹跳，
+	# 原件永远回不去
+	echo "${3:-install}" > "$BK/$bkname.src"
+	# 裁剪：install 备份保留最近 4 份，rollback 备份只留 1 份。
+	# 两类分开算，避免「回滚产生的新备份把原件挤掉」——那样就再也回不到最初版本。
+	trim_kind() {
+		kind="$1"; keep="$2"
+		list=""
+		for f in $(ls -1 "$BK"/ui-*.tar.gz 2>/dev/null | sort); do
+			sf="${f%.tar.gz}.src"
+			org=$(cat "$sf" 2>/dev/null | head -1)
+			[ -z "$org" ] && org="install"
+			[ "$org" = "$kind" ] || continue
+			# 注意：这里要把刚生成的这份也算进总数，否则 keep=1 会变成
+			# 「旧 1 份 + 新 1 份 = 2 份」，裁剪形同虚设（之前就栽在这）
+			list="$list $f"
+		done
+		n=0
+		for f in $list; do n=$((n + 1)); done
+		[ "$n" -le "$keep" ] && return 0
+		drop=$((n - keep))
+		# 由旧到新删，但绝不删刚生成的那一份
+		for f in $list; do
+			[ "$drop" -le 0 ] && break
+			[ "$f" = "$BK/$bkname.tar.gz" ] && continue
+			rm -f "$f" "${f%.tar.gz}.src"
+			drop=$((drop - 1))
+		done
+	}
+	trim_kind install 4
+	trim_kind rollback 1
+	echo "$BK/$bkname.tar.gz"
+}
+
+# install_dir <解压好的目录> <版本> <来源>
+install_dir() {
+	src="$1"; newver="$2"; source="$3"
+	[ -d "$src" ] || { echo "ERROR: 目录不存在"; return 1; }
+	if ! ui_valid "$src"; then
+		echo "ERROR: 这不是有效的 zashboard 面板包（缺 index.html）"
+		return 1
+	fi
+
+	dst=$(ui_dir)
+	[ -n "$dst" ] || {
+		echo "ERROR: mihomo 配置里没有 external-ui，无法确定面板目录"
+		echo "提示: 在 /etc/mihomo/config.yaml 里加 external-ui: ui 后重试"
+		return 1
+	}
+
+	# 回滚时，标签来自「要恢复的那份备份」，必须在备份当前面板之前先定下来，
+	# 否则会拿刚生成的、属于新版的那份备份名当版本号（实际装的是旧版）
+	case "$newver" in
+		rollback:*)
+			rv=$(echo "${source#rollback:}" \
+				| sed -E 's/^ui-//; s/-[0-9]{8}-[0-9]{6}\.tar\.gz$//; s/-[0-9]{8}-[0-9]{6}$//')
+			[ -n "$rv" ] && newver="$rv"
+			;;
+	esac
+
+	# 备份标签必须是「被换掉的那一版」，不是即将装上的版本
+	prev_ver=$(ui_ver_now)
+	[ -z "$prev_ver" ] && prev_ver="legacy"
+	case "$source" in
+		rollback:*) bk=$(backup_ui "$dst" "$prev_ver" rollback) || return 1 ;;
+		*)          bk=$(backup_ui "$dst" "$prev_ver" install)  || return 1 ;;
+	esac
+	[ -n "$bk" ] && echo "已备份旧面板: $(basename "$bk")"
+
+	# 新目录先落同位临时名，再原子换名，避免 mihomo 读到半截静态文件
+	stage="$(dirname "$dst")/.ui.new.$$"
+	old="$(dirname "$dst")/.ui.old.$$"
+	rm -rf "$stage" "$old"
+	mkdir -p "$(dirname "$dst")"
+	# 这里必须整树复制（不能硬链接到即将被删的 lowerdir）
+	if ! cp -a "$src" "$stage"; then
+		rm -rf "$stage"
+		echo "ERROR: 拷贝文件失败（空间不足？）"
+		return 1
+	fi
+	chmod 0755 "$stage"
+
+	if [ -d "$dst" ]; then
+		mv "$dst" "$old" 2>/dev/null || { rm -rf "$stage"; echo "ERROR: 旧面板目录无法移走"; return 1; }
+	fi
+	if ! mv "$stage" "$dst"; then
+		[ -d "$old" ] && mv "$old" "$dst"
+		rm -rf "$stage"
+		echo "ERROR: 替换面板目录失败，已还原"
+		return 1
+	fi
+	rm -rf "$old"
+
+	{
+		echo "ver:$newver"
+		echo "dir:$dst"
+		echo "files:$(ui_file_count "$dst")"
+		echo "size_kb:$(ui_size_kb "$dst")"
+		echo "time:$(date '+%Y-%m-%d %H:%M:%S')"
+		echo "source:$source"
+	} > "$META"
+
+	echo "面板安装完成: $newver"
+	echo "目录: $dst"
+	echo "文件数: $(ui_file_count "$dst")，占用 $(ui_size_kb "$dst") KB"
+}
+
+delayed_restart() {
+	if [ "${MIHOMO_CFG_NO_RESTART:-0}" = "1" ]; then
+		echo "跳过重启 (MIHOMO_CFG_NO_RESTART=1)"
+		return 0
+	fi
+	# 面板是纯静态文件，理论上不用重启；但要让 PWA 缓存彻底失效，还是刷一下
+	( sleep 2; /etc/init.d/mihomo restart >/tmp/.mihomo_ui_restart.log 2>&1
+	  echo "restart rc=$? $(date +%H:%M:%S)" >> /tmp/.mihomo_ui_restart.log ) </dev/null >/dev/null 2>&1 &
+	echo "已在后台安排重启 mihomo (2s)"
+}
+
+# 解包到临时目录（支持 .zip / .tar.gz；若解出唯一目录则下钻一层）
+# 成功把真实目录打到 stdout；失败把原因打到 stderr
+extract_zip() {
+	zip="$1"; out="$2"
+	rm -rf "$out"; mkdir -p "$out"
+	case "$zip" in
+		*.tar.gz|*.tgz)
+			(cd "$out" && tar -xzf "$zip") 2>/dev/null || {
+				echo "ERROR: 解包失败（tar.gz 损坏？）" >&2; return 1; }
+			;;
+		*)
+			unzip -q -o "$zip" -d "$out" 2>/dev/null || {
+				echo "ERROR: 解压失败（不是合法 zip？）" >&2; return 1; }
+			;;
+	esac
+	real="$out"
+	n=$(ls -A "$out" 2>/dev/null | wc -l | tr -d ' ')
+	if [ "$n" = "1" ]; then
+		one=$(ls -A "$out" | head -1)
+		[ -d "$out/$one" ] && real="$out/$one"
+	fi
+	# 解出来了但没有 index.html，等于解了个空壳
+	if [ ! -f "$real/index.html" ]; then
+		echo "ERROR: 包里没有 index.html，不像 zashboard 面板包" >&2
+		return 1
+	fi
+	echo "$real"
+}
+
+cmd_install() {
+	target="${1:-latest}"
+	if [ "$target" = "latest" ] || [ "$target" = "auto" ]; then
+		target=$(latest_ver)
+	fi
+	[ -n "$target" ] || { echo "ERROR: 获取版本失败 (GitHub 不可达)"; exit 1; }
+
+	echo "目标版本: $target"
+	echo "面板包: $GH_ASSET"
+
+	out="$WORK/$GH_ASSET"
+	got=""
+	tried=""
+	for base in $GH_DOWNLOAD_BASES; do
+		url="${base}/${GH_REPO}/releases/download/${target}/${GH_ASSET}"
+		echo "GET $url"
+		code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
+		if [ "$code" = "200" ] && [ -s "$out" ]; then
+			got="$out"; echo "已下载: $(wc -c < "$out" | tr -d ' ') 字节"
+			break
+		fi
+		tried="$tried
+  $url -> $code"
+		rm -f "$out"
+	done
+
+	if [ -z "$got" ]; then
+		echo "ERROR: 下载失败 (tag=$target, asset=$GH_ASSET)"
+		echo "尝试过:$tried"
+		echo "提示: 可以浏览器下载 $GH_ASSET 后用「上传安装」"
+		exit 1
+	fi
+
+	tmpd="$WORK/.ui.$$"
+	errf="$WORK/.ui.err.$$"
+	real=$(extract_zip "$got" "$tmpd" 2>"$errf")
+	rc=$?
+	rm -f "$got"
+	if [ $rc -ne 0 ]; then
+		cat "$errf"; rm -f "$errf"
+		# 解压阶段就走不下去，就没必要留临时目录，但保留已解出的部分方便排查
+		rm -rf "$tmpd"
+		exit 1
+	fi
+	rm -f "$errf"
+
+	install_dir "$real" "$target" "github:$GH_ASSET"
+	rc=$?
+	rm -rf "$tmpd"
+	[ $rc -eq 0 ] && delayed_restart
+	exit $rc
+}
+
+cmd_local() {
+	p="${1:-}"
+	[ -f "$p" ] || { echo "ERROR: 文件不存在: $p"; exit 1; }
+	tmpd="$WORK/.ui.local.$$"
+	errf="$WORK/.ui.err.$$"
+	real=$(extract_zip "$p" "$tmpd" 2>"$errf")
+	rc=$?
+	if [ $rc -ne 0 ]; then cat "$errf"; rm -f "$errf"; rm -rf "$tmpd"; exit 1; fi
+	rm -f "$errf"
+	# 包名里能看出上游 tag（dist-no-fonts.zip -> v3.30.0？看不出来），退回文件名标记
+	install_dir "$real" "local:$(basename "$p")" "local:$p"
+	rc=$?
+	rm -rf "$tmpd"
+	[ $rc -eq 0 ] && delayed_restart
+	exit $rc
+}
+
+cmd_upload() {
+	name="${1:-}"
+	[ -n "$name" ] || { echo "ERROR: 缺少文件名"; exit 1; }
+	case "$name" in
+		*/*|.*) echo "ERROR: 非法文件名"; exit 1 ;;
+	esac
+	src="$UPLOADS/$name"
+	[ -f "$src" ] || { echo "ERROR: 上传文件不存在: $name"; exit 1; }
+	mkdir -p "$WORK"
+	if ! cp -f "$src" "$WORK/$name"; then
+		echo "ERROR: 移入下载目录失败"
+		exit 1
+	fi
+	rm -f "$src"
+	tmpd="$WORK/.ui.up.$$"
+	errf="$WORK/.ui.err.$$"
+	real=$(extract_zip "$WORK/$name" "$tmpd" 2>"$errf")
+	rc=$?
+	rm -f "$WORK/$name"
+	if [ $rc -ne 0 ]; then cat "$errf"; rm -f "$errf"; rm -rf "$tmpd"; exit 1; fi
+	rm -f "$errf"
+	# 文件名若带版本号就认，否则记 local
+	ver=$(echo "$name" | sed -n 's/.*\(v[0-9][0-9.]*[0-9]\).*/\1/p' | head -1)
+	[ -z "$ver" ] && ver="local:$(basename "$name")"
+	install_dir "$real" "$ver" "upload:$name"
+	rc=$?
+	rm -rf "$tmpd"
+	[ $rc -eq 0 ] && delayed_restart
+	exit $rc
+}
+
+# 从备份文件名里取版本号：ui-v3.29.0-20261210-134047.tar.gz -> v3.29.0
+bk_ver() {
+	basename "$1" .tar.gz | sed -E 's/^ui-//; s/-[0-9]{8}-[0-9]{6}$//'
+}
+
+# ver_lt A B：A 严格小于 B 时返回真（0）。
+# 纯数字点分比较（3.9.0 < 3.10.0 这种，字符串比会错）；带非数字前缀的
+# （legacy@20261029、local:xxx）一律当「更旧」，保证原始面板总能被回滚到。
+ver_lt() {
+	a=$(echo "$1" | sed 's/^[vV]//')
+	b=$(echo "$2" | sed 's/^[vV]//')
+	case "$a" in ''|*[!0-9.]*) return 0 ;; esac
+	case "$b" in ''|*[!0-9.]*) return 1 ;; esac
+	awk -v a="$a" -v b="$b" 'BEGIN{
+		na = split(a, x, "."); nb = split(b, y, ".");
+		n = (na > nb ? na : nb);
+		for (i = 1; i <= n; i++) {
+			if ((x[i] + 0) < (y[i] + 0)) exit 0;
+			if ((x[i] + 0) > (y[i] + 0)) exit 1;
+		}
+		exit 1;
+	}'
+}
+
+# 挑一个回滚目标。规则：
+#   1. 只认 install 态备份（.src=rollback 的跳过，否则会在两份之间来回弹）；
+#   2. 当前版本的备份没有回滚价值，跳过；
+#   3. 优先「比当前旧的最新一版」——这才是用户心里的「上一版」；
+#   4. 没有更旧的了，才退而选「比当前新的最旧一版」，让用户还能走回去；
+#   5. 最后兜底原始面板（legacy@...）。
+pick_rollback_target() {
+	curv=$(ui_ver_now | tr ':/' '__')
+	older=""; newer=""; legacy=""
+	for f in $(ls -1 "$BK"/ui-*.tar.gz 2>/dev/null | sort); do
+		sf="${f%.tar.gz}.src"
+		org=$(cat "$sf" 2>/dev/null | head -1)
+		[ "$org" = "rollback" ] && continue
+		bv=$(bk_ver "$f")
+		[ -n "$curv" ] && [ "$bv" = "$curv" ] && continue
+		if [ -z "$curv" ]; then
+			older="$older $f"
+			continue
+		fi
+		# 判断「是不是纯数字版本号」必须先剥掉 v 前缀，否则 v3.28.0 里的 v
+		# 会被 [0-9.] 判成非数字，全被塞进 legacy 桶
+		nbv=$(echo "$bv" | sed 's/^[vV]//')
+		case "$nbv" in
+			''|*[!0-9.]*) legacy="$legacy $f"; continue ;;
+		esac
+		if ver_lt "$bv" "$curv"; then
+			older="$older $f"
+		elif ver_lt "$curv" "$bv"; then
+			newer="$newer $f"
+		else
+			legacy="$legacy $f"
+		fi
+	done
+
+	pick=""
+	if [ -n "$older" ]; then
+		for f in $older; do
+			if [ -z "$pick" ]; then pick="$f"; continue; fi
+			ver_lt "$(bk_ver "$pick")" "$(bk_ver "$f")" && pick="$f"
+		done
+	elif [ -n "$newer" ]; then
+		for f in $newer; do
+			if [ -z "$pick" ]; then pick="$f"; continue; fi
+			ver_lt "$(bk_ver "$f")" "$(bk_ver "$pick")" && pick="$f"
+		done
+	elif [ -n "$legacy" ]; then
+		pick=$(echo $legacy | tr ' ' '\n' | sed '/^$/d' | head -1)
+	fi
+	[ -n "$pick" ] && { echo "$pick"; return 0; }
+	return 1
+}
+
+cmd_rollback() {
+	last=$(pick_rollback_target)
+	[ -n "$last" ] || { echo "ERROR: 没有可用备份（只有一个当前版本）"; exit 1; }
+	[ -s "$last" ] || { echo "ERROR: 备份文件为空: $last"; exit 1; }
+	v=$(basename "$last" .tar.gz | sed -E 's/^ui-//; s/-[0-9]{8}-[0-9]{6}$//')
+	echo "回滚到: $(basename "$last")"
+	tmpd="$WORK/.ui.rb.$$"
+	errf="$WORK/.ui.err.$$"
+	real=$(extract_zip "$last" "$tmpd" 2>"$errf")
+	rc=$?
+	if [ $rc -ne 0 ]; then cat "$errf"; rm -f "$errf"; rm -rf "$tmpd"; exit 1; fi
+	rm -f "$errf"
+	install_dir "$real" "rollback:$v" "rollback:$(basename "$last")"
+	rc=$?
+	rm -rf "$tmpd"
+	[ $rc -eq 0 ] && delayed_restart
+	exit $rc
+}
+
+cmd_list() {
+	first=1
+	printf '{"backups":['
+	for f in "$BK"/ui-*.tar.gz; do
+		[ -f "$f" ] || continue
+		[ $first -eq 1 ] && first=0 || printf ','
+		v=$(basename "$f" .tar.gz | sed -E 's/^ui-//; s/-[0-9]{8}-[0-9]{6}$//')
+		kb=$(( $(wc -c < "$f" | tr -d ' ') / 1024 ))
+		printf '{"name":"%s","version":"%s","size_kb":"%s","mtime":"%s"}' \
+			"$(basename "$f" | sed 's/"/\\"/g')" \
+			"$(echo "$v" | sed 's/"/\\"/g')" \
+			"$kb" \
+			"$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)"
+	done
+	printf ']}\n'
+}
+
+# ---------- 入口 ----------
+
+cmd="${1:-info}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+	info)     cmd_info ;;
+	check)    cmd_check ;;
+	install|official) cmd_install "${1:-latest}" ;;
+	local)    cmd_local "${1:-}" ;;
+	upload)   cmd_upload "${1:-}" ;;
+	rollback) cmd_rollback ;;
+	list)     cmd_list ;;
+	*)        usage; exit 1 ;;
+esac
