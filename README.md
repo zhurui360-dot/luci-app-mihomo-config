@@ -121,6 +121,7 @@ mihomo-dashboard.sh install latest
 ```sh
 mihomo-kernel.sh info      # arch / arch_desc / candidates
 sh tools/arm_matrix_test.sh   # 26 条架构映射断言，离线可跑
+GITHUB_TOKEN=ghp_xxx python tools/make_release.py   # 建 Release 并上传 dist/ 下的包
 ```
 
 ## 命令行
