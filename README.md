@@ -120,7 +120,7 @@ mihomo-dashboard.sh install latest
 
 ```sh
 mihomo-kernel.sh info      # arch / arch_desc / candidates
-sh arm_matrix_test.sh      # 26 条架构映射断言，离线可跑
+sh tools/arm_matrix_test.sh   # 26 条架构映射断言，离线可跑
 ```
 
 ## 命令行

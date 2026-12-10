@@ -113,7 +113,7 @@ luci-app-mihomo-config 0.0.001
               -> /lib/ld-linux-armhf.so.3
 
   自查命令: mihomo-kernel.sh info   (含 arch / arch_desc / candidates)
-            sh arm_matrix_test.sh    (26 条架构映射断言，离线可跑)
+            sh tools/arm_matrix_test.sh  (26 条架构映射断言，离线可跑)
 
 命令行:
   /usr/bin/mihomo-kernel.sh info                 # 架构识别 + 内核状态
