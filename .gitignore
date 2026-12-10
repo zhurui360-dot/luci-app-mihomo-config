@@ -3,6 +3,9 @@
 *.apk
 *.tar.gz
 *.zip
+# 但 dist/ 下的成品包要进仓库，方便 raw 直链下载
+!dist/*.ipk
+!dist/*.apk
 /build_dir/
 /tmp/
 /staging_dir/

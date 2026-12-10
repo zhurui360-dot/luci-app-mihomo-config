@@ -1,4 +1,4 @@
-luci-app-mihomo-config 2.4.0
+luci-app-mihomo-config 0.0.001
 ==============================
 
 一键安装(推荐):
@@ -26,6 +26,32 @@ luci-app-mihomo-config 2.4.0
 只装插件(不想让它动内核):
   解压后进入目录执行  sh install.sh
 
+安装包(dist/ 下, 按系统包管理器选):
+  luci-app-mihomo-config_0.0.001-r1_all.ipk   opkg   (OpenWrt 24.10 及更早 / 老 iStoreOS)
+  luci-app-mihomo-config-0.0.001-r1.apk      apk    (OpenWrt 25.12+ / iStoreOS apk 分支)
+
+  判断自己属于哪种:
+    command -v apk >/dev/null && echo apk || echo opkg
+
+  装:
+    # opkg
+    wget -O /tmp/a.ipk https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.001-r1_all.ipk
+    opkg install /tmp/a.ipk
+
+    # apk
+    wget -O /tmp/a.apk https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.001-r1.apk
+    apk add --allow-untrusted /tmp/a.apk
+
+  --allow-untrusted 必须加: 本包没用 OpenWrt 官方私钥签名。
+
+  包是纯 shell + JS, 架构无关(ipk 记 all, apk 记 noarch), 不用挑架构。
+  包只带插件本体; 内核和面板仍然:
+    mihomo-kernel.sh install release
+    mihomo-dashboard.sh install latest
+
+  apk 格式没有 conffiles, apk del 会连 /etc/config/mihomo_config 一起删;
+  opkg 会保留。
+
 入口:
   服务 -> mihomo 管理
   /cgi-bin/luci/admin/services/mihomo_config
@@ -49,7 +75,7 @@ luci-app-mihomo-config 2.4.0
       * 改用 releases/latest 的 302 Location 取 tag,
         releases/expanded_assets/<tag> 的 HTML 取资源名, 零配额
 
-架构支持(2.4.0 强化 ARM):
+架构支持(0.0.001 强化 ARM):
   识别顺序: /etc/openwrt_release 的 DISTRIB_ARCH
          -> opkg print-architecture
          -> /tmp/sysinfo/board_name 关键词

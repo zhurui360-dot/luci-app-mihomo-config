@@ -32,6 +32,48 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 ./quick-install.sh --proxy URL     # 走代理下载
 ```
 
+## 安装包
+
+仓库 `dist/` 下直接提供两种格式，按你系统的包管理器选：
+
+| 文件 | 适用 | 安装 |
+|---|---|---|
+| `luci-app-mihomo-config_0.0.001-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
+| `luci-app-mihomo-config-0.0.001-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
+
+怎么判断自己是哪种：
+
+```sh
+command -v apk >/dev/null && echo apk || echo opkg
+```
+
+装之前先看架构，本包是纯 shell + JS，架构无关（ipk 记 `all`，apk 记 `noarch`），不用挑。
+
+```sh
+# opkg
+wget -O /tmp/luci-app-mihomo-config.ipk \
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.001-r1_all.ipk
+opkg install /tmp/luci-app-mihomo-config.ipk
+
+# apk
+wget -O /tmp/luci-app-mihomo-config.apk \
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.001-r1.apk
+apk add --allow-untrusted /tmp/luci-app-mihomo-config.apk
+```
+
+`--allow-untrusted` 是必须的：本包没有用 OpenWrt 官方私钥签名，apk 只认它 `keys/` 里的公钥，未签名包必须显式放行。
+
+装完 `/etc/init.d/rpcd restart`（post-install 已经做了），刷新 LuCI 就能看到「服务 → Mihomo」。
+
+包只带插件本体，内核和面板仍然用脚本装：
+
+```sh
+mihomo-kernel.sh install release
+mihomo-dashboard.sh install latest
+```
+
+注意 apk 格式没有 `conffiles` 概念，`apk del` 会把 `/etc/config/mihomo_config` 一起删掉；opkg 则会保留。
+
 ## 功能
 
 - 多份 mihomo YAML 的查看 / 编辑 / 上传 / 一键切换（`PUT /configs` 热加载不断流）
@@ -127,6 +169,24 @@ make package/luci-app-mihomo-config/compile V=s
 ```
 
 依赖：`+curl +ca-bundle`
+
+不想装 SDK 也行，插件是纯 shell + JS，没有编译产物，直接按格式封包：
+
+```sh
+python build-pkgs.py --out dist          # 两种格式都出
+python build-pkgs.py --only apk          # 只出 apk
+python build-pkgs.py --arch x86_64       # 指定架构（默认 all -> apk 记 noarch）
+```
+
+`build-pkgs.py` 不依赖交叉编译工具链：ipk 自己拼 ar + control.tar.gz + data.tar.gz，
+apk 走 `adb_writer.py` 直接序列化 apk-tools v3 的 ADB 容器。
+
+两个自查工具：
+
+```sh
+python tools/check_apk.py dist/xxx.apk   # 遍历块链，校验 size 语义与 8 字节对齐
+python tools/adb_dump.py dist/xxx.apk    # 解出 info / paths / scripts 对象树
+```
 
 ## 卸载
 
