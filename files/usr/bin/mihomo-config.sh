@@ -38,7 +38,7 @@ case "$cmd" in
     list)
         for f in "$DIR"/*; do
             [ -f "$f" ] || continue
-            printf '%s\t%s bytes\n' "$(basename "$f")" "$(wc -c < "$f")"
+            printf '%s\t%s bytes\n' "${f##*/}" "$(stat -c %s "$f" 2>/dev/null)"
         done
         ;;
 
@@ -55,7 +55,7 @@ case "$cmd" in
         src="${2:-}"
         if ! valid_name "$name"; then echo "bad name"; exit 1; fi
         [ -f "$src" ] || { echo "no content file"; exit 1; }
-        cp "$src" "$DIR/$name" && echo "saved $name ($(wc -c < "$DIR/$name") bytes)"
+        cp "$src" "$DIR/$name" && echo "saved $name ($(stat -c %s "$DIR/$name" 2>/dev/null) bytes)"
         ;;
 
     apply)
@@ -97,7 +97,7 @@ case "$cmd" in
         [ -n "$url" ] || { echo "no url"; exit 1; }
         curl -sS --max-time 30 "$url" -o "$DIR/$name"
         is_clash "$DIR/$name" || { echo "fetch: not clash yaml"; rm -f "$DIR/$name"; exit 1; }
-        echo "fetched $name ($(wc -c < "$DIR/$name") bytes)"
+        echo "fetched $name ($(stat -c %s "$DIR/$name" 2>/dev/null) bytes)"
         [ "$want_apply" = "--apply" ] && exec "$0" apply "$name"
         ;;
 

@@ -154,6 +154,20 @@ luci-app-mihomo-config 0.0.001
   面板记录: /etc/mihomo/dashboard-meta
   面板缓存: /etc/mihomo/ui-downloads/
 
+性能(0.0.001 已优化, 别改回去):
+  现象: LuCI 页面首屏要 1.7 秒
+  根因: busybox 的 `wc -c < file` 会流式读完整个文件。
+        stat -c %s 是 0.00s, wc -c < 62MB内核 是 1.03s。
+        kernel_backups 对每份 62MB 备份都 wc 一遍 -> 2.03s
+        kernel_info 额外 md5sum 整份内核           -> 1.67s
+  修复:
+    1. 所有 wc -c < "$f" 换成 stat -c %s "$f"  (mihomo-kernel.sh 里有 fsize() 助手)
+    2. bin_md5s 用 路径|size|mtime 做 key 缓存到 /tmp/.mihomo-md5cache
+    3. 版本号优先读 /etc/mihomo/kernel-backup/last-install, 不 exec 内核跑 -v
+    4. 顶层 mkdir -p 先判断目录存在; last_bk 用 glob 代替 ls|sort|tail
+  效果: 首屏 1.7s -> 0.11s (冷启动 0.52s)
+  排查: ubus call luci.mihomo_config <method> '{}' 配 /usr/bin/time -f "%e s" 逐项量
+
 卸载:
   rm -f /usr/bin/mihomo-config.sh /usr/bin/mihomo-kernel.sh \
         /usr/bin/mihomo-dashboard.sh \

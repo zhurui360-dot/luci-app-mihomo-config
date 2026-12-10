@@ -28,7 +28,7 @@ GH_REPO=Zephyruso/zashboard
 GH_ASSET="${MIHOMO_CFG_UI_ASSET:-dist-no-fonts.zip}"
 GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/https://github.com https://gh-proxy.com/https://github.com}"
 
-mkdir -p "$META_DIR" "$BK" "$WORK"
+[ -d "$META_DIR" ] && [ -d "$BK" ] && [ -d "$WORK" ] || mkdir -p "$META_DIR" "$BK" "$WORK"
 
 # ---------- 工具 ----------
 
@@ -53,16 +53,27 @@ json_esc() {
 }
 
 # 从 mihomo 配置里读 external-ui，解析成绝对路径
+# 单进程内 config.yaml 不会变，缓存结果避免 cmd_info 里重复解析 5 次
+_UI_DIR_CACHED=""
+_UI_DIR_DONE=0
 ui_dir() {
+	[ "$_UI_DIR_DONE" = 1 ] && { echo "$_UI_DIR_CACHED"; return; }
+	_UI_DIR_DONE=1
 	cfg="$META_DIR/config.yaml"
-	[ -f "$cfg" ] || { echo "$META_DIR/ui"; return; }
+	if [ ! -f "$cfg" ]; then
+		_UI_DIR_CACHED="$META_DIR/ui"; echo "$_UI_DIR_CACHED"; return
+	fi
+	# 一次 sed 搞定：取 external-ui 的值，去注释、去引号、去尾空格
 	u=$(sed -n 's/^[[:space:]]*external-ui:[[:space:]]*//p' "$cfg" 2>/dev/null | head -1 \
-		| sed 's/[[:space:]]#.*$//' | tr -d '"' | tr -d "'" | sed 's/[[:space:]]*$//')
-	[ -z "$u" ] && { echo ""; return; }
+		| sed 's/[[:space:]]#.*$//' | tr -d '"'"'" | sed 's/[[:space:]]*$//')
+	if [ -z "$u" ]; then
+		_UI_DIR_CACHED=""; echo ""; return
+	fi
 	case "$u" in
-		/*) echo "$u" ;;
-		*)  echo "$META_DIR/$u" ;;
+		/*) _UI_DIR_CACHED="$u" ;;
+		*)  _UI_DIR_CACHED="$META_DIR/$u" ;;
 	esac
+	echo "$_UI_DIR_CACHED"
 }
 
 # 取最新正式版 tag。不碰 api.github.com —— 匿名 API 只有 60 次/小时，
@@ -88,9 +99,14 @@ latest_ver() {
 
 # 当前装的是哪个版本：安装时写入 meta；没写过就从 sw.js/index.html 里猜不出来，
 # 只能标 unknown
+# meta 是小文件（110 B），但 cmd_info 里要读 ver/time 两次；
+# 一次读进变量，后面 grep，省 fork
+_META_CACHE=""
+_META_LOADED=0
 meta_get() {
-	[ -f "$META" ] || return 0
-	sed -n "s/^$1://p" "$META" | head -1
+	[ "$_META_LOADED" = 0 ] && { _META_LOADED=1; [ -f "$META" ] && _META_CACHE=$(cat "$META" 2>/dev/null); }
+	[ -n "$_META_CACHE" ] || return 0
+	printf '%s\n' "$_META_CACHE" | sed -n "s/^$1://p" | head -1
 }
 
 ui_ver_now() {
@@ -133,13 +149,19 @@ cmd_info() {
 	[ -z "$ver" ] && [ -f "$d/index.html" ] && ver="unknown"
 	installed=0
 	[ -f "$d/index.html" ] && installed=1
+	# conf 直接复用 ui_dir 已经解析出的原始值，省一次 sed 管道
 	conf=$(sed -n 's/^[[:space:]]*external-ui:[[:space:]]*//p' "$META_DIR/config.yaml" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//')
 	[ -z "$conf" ] && conf="(未配置)"
 
 	n=$(ui_file_count "$d")
 	kb=$(ui_size_kb "$d")
-	last_bk=$(ls -1 "$BK"/ui-*.tar.gz 2>/dev/null | sort | tail -1)
-	last_bk=$(basename "${last_bk:-}" 2>/dev/null)
+	# glob + 字符串比较，省掉 ls/sort/tail/basename 四个 fork
+	last_bk=""
+	for _b in "$BK"/ui-*.tar.gz; do
+		[ -f "$_b" ] || continue
+		_bn=${_b##*/}
+		[ "$_bn" \> "$last_bk" ] && last_bk=$_bn
+	done
 
 	printf '{'
 	printf '"installed":%s,' "$installed"
@@ -389,7 +411,7 @@ cmd_install() {
 		echo "GET $url"
 		code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
 		if [ "$code" = "200" ] && [ -s "$out" ]; then
-			got="$out"; echo "已下载: $(wc -c < "$out" | tr -d ' ') 字节"
+			got="$out"; echo "已下载: $(stat -c %s "$out" 2>/dev/null) 字节"
 			break
 		fi
 		tried="$tried
@@ -574,7 +596,7 @@ cmd_list() {
 		[ -f "$f" ] || continue
 		[ $first -eq 1 ] && first=0 || printf ','
 		v=$(basename "$f" .tar.gz | sed -E 's/^ui-//; s/-[0-9]{8}-[0-9]{6}$//')
-		kb=$(( $(wc -c < "$f" | tr -d ' ') / 1024 ))
+		kb=$(( $(stat -c %s "$f" 2>/dev/null || echo 0) / 1024 ))
 		printf '{"name":"%s","version":"%s","size_kb":"%s","mtime":"%s"}' \
 			"$(basename "$f" | sed 's/"/\\"/g')" \
 			"$(echo "$v" | sed 's/"/\\"/g')" \

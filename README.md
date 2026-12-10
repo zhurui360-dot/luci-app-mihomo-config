@@ -175,6 +175,41 @@ mihomo-dashboard.sh list
 | `/etc/mihomo/ui-backup/` | 面板备份（tar.gz，install 留 4 份 / rollback 留 1 份） |
 | `/etc/mihomo/dashboard-meta` | 面板版本记录 |
 
+## 性能
+
+LuCI 页面首屏会并发调 4 个 RPC（`status` / `files` / `kernel_info` / `ui_info`），
+整体耗时 = 最慢那个。曾经首屏要 1.7 秒，根因不是网络也不是 LuCI，是 **busybox 的 `wc -c`**：
+
+```sh
+stat -c %s /usr/libexec/mihomo   # 0.00 s   ← 一次 lstat
+wc -c < /usr/libexec/mihomo      # 1.03 s   ← 流式读完 62 MB
+```
+
+内核备份目录里两份 62 MB 二进制，`kernel_backups` 每个都 `wc -c` 一遍 → **2.03 s**。
+`kernel_info` 还要额外 `md5sum` 整份内核 → **1.67 s**。
+
+修改后（iStoreOS 25.12.6 / Celeron N5105 实测）：
+
+| 方法 | 优化前 | 优化后（热） |
+|---|---|---|
+| `kernel_info` | 1.67 s | 0.04 s |
+| `kernel_backups` | 2.03 s | 0.04 s |
+| `status` | 0.05 s | 0.03 s |
+| 首屏合计（4 个并发） | **≈1.7 s** | **0.11 s** |
+
+具体做了四件事，改回去会重新变慢：
+
+1. **所有 `wc -c < "$f"` 换成 `stat -c %s "$f"`**。`mihomo-kernel.sh` 里有 `fsize()` 助手统一走这个。
+2. **`bin_md5s` 加缓存**：以 `路径|size|mtime` 为 key 写 `/tmp/.mihomo-md5cache`，文件没变就不重算 62 MB。
+3. **版本号优先读 `/etc/mihomo/kernel-backup/last-install`**，不再每次 exec 62 MB 内核跑 `mihomo -v`。
+4. **顶层 `mkdir -p` 加目录存在判断**，`last_bk` 用 glob + 字符串比较代替 `ls | sort | tail`。
+
+前端 `load()` 里每个 RPC 单独 `.catch` 兜底：`kernel_info` / `ui_info` 任一失败只影响对应卡片，
+不再整页白屏。
+
+> 排查手法：`ubus call luci.mihomo_config <method> '{}'` 配 `/usr/bin/time -f "%e s"` 逐项量。
+> 别看 `system load`，这类问题全是 IO 等待，load 上看不出来。
+
 ## 从源码编译
 
 ```sh

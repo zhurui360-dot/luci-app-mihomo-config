@@ -20,7 +20,8 @@ META=/etc/mihomo/kernel-backup/last-install
 LOCK=/var/lock/mihomo-kernel.lock
 PROXY="${MIHOMO_CFG_PROXY:-}"
 
-mkdir -p "$WORK" "$BK"
+# 只有真需要写盘时创建（info/list 这类只读子命令也要加载本脚本）
+[ -d "$WORK" ] && [ -d "$BK" ] || mkdir -p "$WORK" "$BK"
 
 GH_REPO=MetaCubeX/mihomo
 # alpha(测试版) 是固定 tag 的滚动发布，资源名带 commit 短 sha
@@ -33,6 +34,14 @@ GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/
 # ---------- 工具 ----------
 
 has() { command -v "$1" >/dev/null 2>&1; }
+
+# 取文件字节数。busybox 的 `wc -c < file` 会把整个文件流式读完
+# （62MB 内核要 1s+），stat 只是一次 lstat，纳秒级。
+# 这是页面卡顿的主因之一，别换回 wc。
+fsize() {
+	[ -e "$1" ] || { echo 0; return 0; }
+	stat -c %s "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d ' ' || echo 0
+}
 
 curl_gh() {
 	if [ -n "$PROXY" ]; then
@@ -268,10 +277,28 @@ gh_assets_of() {
 	return 1
 }
 
-# 快速识别二进制身份用 md5 的前 8 位；内核 60MB，md5 约 0.3s，可接受
+# 快速识别二进制身份用 md5 的前 8 位。
+# 62MB 内核算一次 ~0.5s，页面每次刷新都要算就太亏了。
+# 用 路径+size+mtime 做 key 缓存到 /tmp，文件没变就直接命中。
+MD5CACHE=/tmp/.mihomo-md5cache
 bin_md5s() {
 	[ -f "$1" ] || return 0
-	md5sum "$1" 2>/dev/null | cut -c1-8
+	_cs=$(fsize "$1")
+	_cm=$(stat -c %Y "$1" 2>/dev/null || echo 0)
+	_ck="$1|$_cs|$_cm"
+
+	if [ -f "$MD5CACHE" ]; then
+		_hit=$(grep -F -- "$_ck|" "$MD5CACHE" 2>/dev/null | tail -1 | sed 's/.*|//')
+		[ -n "$_hit" ] && { echo "$_hit"; return 0; }
+	fi
+
+	_v=$(md5sum "$1" 2>/dev/null | cut -c1-8)
+	[ -n "$_v" ] && printf '%s|%s\n' "$_ck" "$_v" >> "$MD5CACHE" 2>/dev/null
+	# 缓存超 200 行就重写，防止长期累积
+	if [ -f "$MD5CACHE" ] && [ "$(wc -l < "$MD5CACHE" 2>/dev/null || echo 0)" -gt 200 ]; then
+		tail -50 "$MD5CACHE" > "$MD5CACHE.tmp" 2>/dev/null && mv "$MD5CACHE.tmp" "$MD5CACHE"
+	fi
+	echo "$_v"
 }
 
 meta_get() {
@@ -291,12 +318,20 @@ cmd_info() {
 	arch=$(detect_arch)
 	ver=""; path=""; size="0"
 	if [ -x "$BIN" ]; then
-		ver=$("$BIN" -v 2>/dev/null | head -1)
 		path=$BIN
 	elif [ -x /usr/bin/mihomo ]; then
 		path=/usr/bin/mihomo
 	fi
-	[ -n "$path" ] && size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
+	# 版本号优先读 META（install 时写过），避免每次 exec 62MB 二进制。
+	# META 里没有才真的跑一次 -v。
+	if [ -n "$path" ]; then
+		if [ "$path" = "$BIN" ]; then
+			_mv=$(meta_get ver)
+			[ -n "$_mv" ] && ver="Mihomo Meta $_mv"
+		fi
+		[ -z "$ver" ] && ver=$("$path" -v 2>/dev/null | head -1)
+	fi
+	[ -n "$path" ] && size=$(fsize "$path")
 
 	# 手写 JSON，避免依赖 jshn 的两套初始化套路
 	printf '{'
@@ -311,12 +346,14 @@ cmd_info() {
 	printf '"md5_running_ver":"%s",' "$(meta_get ver)"
 	printf '"md5_file":"%s",' "$( [ -n "$path" ] && bin_md5s "$path" )"
 	printf '"backup":'
-	last_bk=$(ls -1 "$BK" 2>/dev/null | grep -E '^mihomo-' | sort | tail -1)
-	if [ -n "$last_bk" ]; then
-		printf '"%s"' "$(echo "$last_bk" | sed 's/"/\\"/g')"
-	else
-		printf '""'
-	fi
+	# 名字里带 20261210-143252 这种时间戳，字典序最大 = 最新，直接比字符串
+	last_bk=""
+	for _b in "$BK"/mihomo-*; do
+		[ -f "$_b" ] || continue
+		_bn=${_b##*/}
+		[ "$_bn" \> "$last_bk" ] && last_bk=$_bn
+	done
+	printf '"%s"' "$(echo "$last_bk" | sed 's/"/\\"/g')"
 	printf '}'
 }
 
@@ -350,11 +387,11 @@ backup_current() {
 	# 内容级去重：内核 59MB 一份，反复点「装最新版」但已经是最新版时，
 	# 每点一次就白吃 59MB overlay。已有 md5 相同的备份就直接复用，不再落盘。
 	cmd5=$(md5sum "$BIN" 2>/dev/null | cut -d' ' -f1)
-	csize=$(wc -c < "$BIN" 2>/dev/null | tr -d ' ')
+	csize=$(fsize "$BIN")
 	if [ -n "$cmd5" ]; then
 		for f in "$BK"/mihomo-"${v:-unknown}"-*; do
 			[ -f "$f" ] || continue
-			[ "$(wc -c < "$f" 2>/dev/null | tr -d ' ')" = "$csize" ] || continue
+			[ "$(fsize "$f")" = "$csize" ] || continue
 			[ "$(md5sum "$f" 2>/dev/null | cut -d' ' -f1)" = "$cmd5" ] || continue
 			echo "$f"
 			return 0
@@ -421,7 +458,7 @@ install_file() {
 
 	{
 		echo "ver:$newver"
-		echo "size:$(wc -c < "$real_bin" | tr -d ' ')"
+		echo "size:$(fsize "$real_bin")"
 		echo "md5:$md5s"
 		echo "sha256:$(sha256sum "$real_bin" | awk '{print $1}')"
 		echo "time:$(date '+%Y-%m-%d %H:%M:%S')"
@@ -519,7 +556,7 @@ cmd_official() {
 			code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
 			if [ "$code" = "200" ] && [ -s "$out" ]; then
 				got="$out"
-				echo "已下载: $name ($(wc -c < "$out" | tr -d ' ') 字节)"
+				echo "已下载: $name ($(fsize "$out") 字节)"
 				break
 			fi
 			tried="$tried\n  $url -> $code"
@@ -557,7 +594,7 @@ cmd_mirror() {
 	echo "GET $url"
 	code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
 	[ "$code" = "200" ] || { echo "ERROR: 下载失败 HTTP $code"; rm -f "$out"; exit 1; }
-	echo "已下载 $(wc -c < "$out" | tr -d ' ') 字节"
+	echo "已下载 $(fsize "$out") 字节"
 
 	tmpbin="$WORK/.mihomo.mirror.$$"
 	if gzip -t "$out" 2>/dev/null; then
@@ -622,11 +659,12 @@ cmd_list() {
 	for f in "$BK"/mihomo-*; do
 		[ -f "$f" ] || continue
 		[ $first -eq 1 ] && first=0 || printf ','
-		v=$(basename "$f" | sed -E 's/^mihomo-//; s/-[0-9]{8}-[0-9]{6}$//')
+		n=$(basename "$f")
+		v=$(echo "$n" | sed -E 's/^mihomo-//; s/-[0-9]{8}-[0-9]{6}$//')
 		printf '{"name":"%s","version":"%s","size":"%s","mtime":"%s"}' \
-			"$(basename "$f" | sed 's/"/\\"/g')" \
+			"$(echo "$n" | sed 's/"/\\"/g')" \
 			"$(echo "$v" | sed 's/"/\\"/g')" \
-			"$(wc -c < "$f" | tr -d ' ')" \
+			"$(fsize "$f")" \
 			"$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)"
 	done
 	printf ']}\n'

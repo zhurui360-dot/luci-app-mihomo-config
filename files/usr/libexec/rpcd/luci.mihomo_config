@@ -12,7 +12,8 @@ MANAGER=/usr/bin/mihomo-config.sh
 KERNEL=/usr/bin/mihomo-kernel.sh
 DASH=/usr/bin/mihomo-dashboard.sh
 
-mkdir -p "$DIR"
+# 目录一般已存在，省掉每次 rpcd 调用的 fork
+[ -d "$DIR" ] || mkdir -p "$DIR"
 
 cfg_get() {
 	uci -q get "$CFG.@mihomo_config[0].$1"
@@ -40,7 +41,13 @@ m_status() {
 	local running=0 pid="" ver="" auto=0
 	is_running && running=1
 	pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
-	[ -x /usr/bin/mihomo ] && ver=$(/usr/bin/mihomo -v 2>/dev/null | head -1)
+	# 版本号先读 install 时写下的 META，避免每次都 exec 62MB 内核（~20ms）。
+	# 前端只用版本号前缀，不需要完整 build 串。
+	if [ -f /etc/mihomo/kernel-backup/last-install ]; then
+		ver=$(sed -n 's/^ver://p' /etc/mihomo/kernel-backup/last-install 2>/dev/null | head -1)
+		[ -n "$ver" ] && ver="Mihomo Meta $ver"
+	fi
+	[ -z "$ver" ] && [ -x /usr/bin/mihomo ] && ver=$(/usr/bin/mihomo -v 2>/dev/null | head -1)
 	[ -f /etc/rc.d/S99mihomo ] && auto=1
 
 	json_init
@@ -61,8 +68,9 @@ m_files() {
 	local f n sz mt
 	for f in "$DIR"/*; do
 		[ -f "$f" ] || continue
-		n=$(basename "$f")
-		sz=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+		n=${f##*/}
+		# stat 一次 lstat，别用 `wc -c <`（busybox 会流式读完整个文件）
+		sz=$(stat -c %s "$f" 2>/dev/null)
 		mt=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)
 		json_add_object ""
 		json_add_string "name" "$n"
@@ -116,7 +124,7 @@ m_write() {
 	json_init
 	json_add_object "result"
 	json_add_boolean "ok" 1
-	json_add_string "msg" "已保存 $name ($(wc -c < "$DIR/$name" | tr -d ' ') 字节)"
+	json_add_string "msg" "已保存 $name ($(stat -c %s "$DIR/$name" 2>/dev/null) 字节)"
 	json_close_object
 	json_dump
 }

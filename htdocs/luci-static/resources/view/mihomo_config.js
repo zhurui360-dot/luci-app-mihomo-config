@@ -184,7 +184,17 @@ function trimVer(s) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([ callStatus(), callFiles(), callKInfo(), callUInfo() ]);
+		// 四个请求本来就并发；但 kernel_info / ui_info 任一 RPC 失败会让
+		// Promise.all 整体 reject、整页白屏。给它们单独兜底，页面照样出来。
+		function safe(p) {
+			return p.catch(function() { return { result: {} }; });
+		}
+		return Promise.all([
+			safe(callStatus()),
+			safe(callFiles()),
+			safe(callKInfo()),
+			safe(callUInfo())
+		]);
 	},
 
 	render: function(data) {
