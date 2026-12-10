@@ -500,7 +500,7 @@ return view.extend({
 		}
 
 		/* 面板访问地址：mihomo 的 external-controller 默认 0.0.0.0:9090，ui 挂在 /ui/ */
-		var uHost = (window.location && window.location.hostname) || '192.168.9.1';
+		var uHost = (window.location && window.location.hostname) || '192.168.1.1';
 		var uLink = E('a', {
 			href: 'http://' + uHost + ':9090/ui/',
 			target: '_blank',
