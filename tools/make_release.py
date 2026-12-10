@@ -121,7 +121,8 @@ def main():
         sys.exit("没给 token。用 GITHUB_TOKEN=ghp_xxx 运行。")
 
     owner, repo = repo_info(root)
-    tag = args.tag or sh("git", "describe", "--tags", cwd=root)
+    # --abbrev=0 拿最近的 tag 名本身，避免 describe 输出 v1.0.0-3-gabcdef 这种后缀
+    tag = args.tag or sh("git", "describe", "--tags", "--abbrev=0", cwd=root)
     name = args.name or tag
 
     dist = os.path.join(root, "dist")

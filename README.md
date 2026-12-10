@@ -34,7 +34,21 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 
 ## 安装包
 
-仓库 `dist/` 下直接提供两种格式，按你系统的包管理器选：
+两种格式，按你系统的包管理器选。**推荐走 Release 直链**（带 sha256 校验，不会被 main 分支的后续提交影响）：
+
+```sh
+# apk 系统
+wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.001/luci-app-mihomo-config-0.0.001-r1.apk
+apk add --allow-untrusted /tmp/a.apk
+
+# opkg 系统
+wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.001/luci-app-mihomo-config_0.0.001-r1_all.ipk
+opkg install /tmp/a.ipk
+```
+
+Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.001
+
+仓库 `dist/` 下也留了一份同样的文件，可以直接 raw 下载：
 
 | 文件 | 适用 | 安装 |
 |---|---|---|

@@ -33,14 +33,20 @@ luci-app-mihomo-config 0.0.001
   判断自己属于哪种:
     command -v apk >/dev/null && echo apk || echo opkg
 
-  装:
+  装(推荐 Release 直链, 固定版本 + sha256, 不受 main 后续提交影响):
+    Release: https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.001
+
     # opkg
-    wget -O /tmp/a.ipk https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.001-r1_all.ipk
+    wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.001/luci-app-mihomo-config_0.0.001-r1_all.ipk
     opkg install /tmp/a.ipk
 
     # apk
-    wget -O /tmp/a.apk https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.001-r1.apk
+    wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.001/luci-app-mihomo-config-0.0.001-r1.apk
     apk add --allow-untrusted /tmp/a.apk
+
+  或者走 raw(dist/ 下留了同样的文件):
+    https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.001-r1_all.ipk
+    https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.001-r1.apk
 
   --allow-untrusted 必须加: 本包没用 OpenWrt 官方私钥签名。
 
