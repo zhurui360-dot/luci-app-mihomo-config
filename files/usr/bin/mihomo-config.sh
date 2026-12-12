@@ -26,9 +26,16 @@ is_clash() {
     grep -qE '^(proxies|proxy-providers|proxy-groups):' "$1" 2>/dev/null
 }
 
-# 名称白名单：只允许字母数字点下划线连字符 + yaml/yml 扩展名，天然挡住路径穿越
+# 文件名白名单：允许 UTF-8（中文/emoji/空格），只挡路径穿越、隐藏文件、控制字符。
+# 别改回 grep '[A-Za-z0-9._-]' —— 机场订阅名基本带中文，那样全被拒成"非法文件名"。
 valid_name() {
-    echo "$1" | grep -Eq '^[A-Za-z0-9._-]+\.ya?ml$'
+    case "$1" in
+        ''|.*|*/*|*\\*|*\"*|*..*) return 1 ;;
+    esac
+    case "$1" in
+        *.[yY][aA][mM][lL]|*.[yY][mM][lL]) return 0 ;;
+    esac
+    return 1
 }
 
 cmd="${1:-}"

@@ -500,7 +500,7 @@ return view.extend({
 		}
 
 		/* 面板访问地址：mihomo 的 external-controller 默认 0.0.0.0:9090，ui 挂在 /ui/ */
-		var uHost = (window.location && window.location.hostname) || '192.168.1.1';
+		var uHost = (window.location && window.location.hostname) || '192.168.9.1';
 		var uLink = E('a', {
 			href: 'http://' + uHost + ':9090/ui/',
 			target: '_blank',
@@ -710,6 +710,9 @@ return view.extend({
 			var file = upFile.files && upFile.files[0];
 			if (!file) { notify('warning', '先选一个 .yaml 文件'); return Promise.resolve(); }
 			var name = (upName.value || file.name || 'config.yaml').trim();
+			/* 允许中文名，只把路径分隔符换掉，免得从别处粘了完整路径 */
+			name = name.replace(/^.*[\/\\]/, '').replace(/[\/\\]/g, '_').trim();
+			if (!name) name = 'config.yaml';
 			if (!/\.ya?ml$/i.test(name)) name += '.yaml';
 			return file.text().then(function(txt) {
 				if (!/^\s*(proxies|proxy-providers|proxy-groups):/m.test(txt)) {

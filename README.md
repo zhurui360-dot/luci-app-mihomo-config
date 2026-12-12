@@ -175,6 +175,25 @@ mihomo-dashboard.sh list
 | `/etc/mihomo/ui-backup/` | 面板备份（tar.gz，install 留 4 份 / rollback 留 1 份） |
 | `/etc/mihomo/dashboard-meta` | 面板版本记录 |
 
+## 文件名规则
+
+配置文件名允许中文、空格、emoji（`定制4机场-nikki-core.yaml` 这种就是正常场景），只挡这四类：
+
+| 拒绝 | 原因 |
+|---|---|
+| `../x.yaml`、`/etc/x.yaml`、`a\b.yaml` | 路径穿越 |
+| `.hidden.yaml` | 隐藏文件，页面列表不显示 |
+| `a..b.yaml` | 含 `..`，同上 |
+| `x"y.yaml` | 双引号会破坏 `apply` 时拼的 JSON body |
+
+校验在 `valid_name()` 里，`luci.mihomo_config`（rpcd）和 `mihomo-config.sh`（命令行）各一份，
+**必须保持一致**，改一处就得改另一处。
+
+> 历史坑：0.0.001 用的是 `grep -Eq '^[A-Za-z0-9._-]+\.ya?ml$'`，中文名直接报「上传失败：非法文件名」。
+> 机场订阅名基本都带中文，这个白名单等于把主场景堵死，别改回去。
+> 现在用 shell `case` 而不是 `grep`：少一次 fork，且 ash 的 `case` 是逐字节匹配，
+> 不会因为 locale 把多字节字符误判成非打印字符。
+
 ## 性能
 
 LuCI 页面首屏会并发调 4 个 RPC（`status` / `files` / `kernel_info` / `ui_info`），

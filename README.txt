@@ -154,6 +154,16 @@ luci-app-mihomo-config 0.0.001
   面板记录: /etc/mihomo/dashboard-meta
   面板缓存: /etc/mihomo/ui-downloads/
 
+文件名(0.0.002 起允许中文):
+  允许: 中文 / 空格 / emoji, 例如 定制4机场-nikki-core.yaml
+  拒绝: ../x.yaml  /etc/x.yaml  a\b.yaml   路径穿越
+        .hidden.yaml  a..b.yaml            隐藏文件, 列表不显示
+        x"y.yaml                           双引号会破坏 apply 的 JSON body
+  校验: valid_name() 在 luci.mihomo_config 和 mihomo-config.sh 各一份, 必须同步改
+  历史坑: 0.0.001 用 grep -Eq '^[A-Za-z0-9._-]+\.ya?ml$', 中文名直接报
+          "上传失败: 非法文件名"。机场订阅名基本带中文, 别改回去。
+          现在用 shell case: 少一次 fork, 且逐字节匹配不看 locale。
+
 性能(0.0.001 已优化, 别改回去):
   现象: LuCI 页面首屏要 1.7 秒
   根因: busybox 的 `wc -c < file` 会流式读完整个文件。
