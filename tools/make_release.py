@@ -126,11 +126,19 @@ def main():
     name = args.name or tag
 
     dist = os.path.join(root, "dist")
+    # dist 里会堆着历史版本，只传跟 tag 匹配的那两个，否则 Release 里混进旧包
+    ver = tag.lstrip("vV")
     assets = []
     if os.path.isdir(dist):
         for fn in sorted(os.listdir(dist)):
-            if fn.endswith((".ipk", ".apk")):
-                assets.append(os.path.join(dist, fn))
+            if not fn.endswith((".ipk", ".apk")):
+                continue
+            if ver and ver not in fn:
+                continue
+            assets.append(os.path.join(dist, fn))
+        if not assets:  # tag 跟包名对不上时退回全量，至少别发空 Release
+            assets = [os.path.join(dist, fn) for fn in sorted(os.listdir(dist))
+                      if fn.endswith((".ipk", ".apk"))]
     if not assets:
         sys.exit(f"{dist} 下没有 .ipk/.apk，先跑 python build-pkgs.py --out dist")
 
