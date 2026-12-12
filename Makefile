@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-mihomo-config
-PKG_VERSION:=0.0.004
+PKG_VERSION:=0.0.005
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=zhurui360
@@ -74,10 +74,18 @@ define Package/$(PKG_NAME)/postinst
 	rm -rf /tmp/luci-modulecache 2>/dev/null
 
 	# 让浏览器重新加载前端资源。
-	# LuCI 给每个 view 的 URL 拼的是 ?v=<resource_version>，而这个版本串取自
-	# 主题目录下的 js-version 静态文件（argon 主题就是 /www/luci-static/argon/js-version）。
-	# 覆盖 mihomo_config.js 本身不会改变它，用户装完新版本还会看到旧页面，
-	# 所以这里把各主题的 js-version 一起刷新，强制浏览器重新拉资源。
+	#
+	# LuCI 的 resource_version 取法是「最后一个赢」：
+	#   document.querySelectorAll('script[src*="/luci.js"]')
+	#       .forEach(s => setenv.resource_version = <该 script 的 ?v=>)
+	# 而 iStoreOS 页面上 luci.js 被加载两次：
+	#   1) themes/argon/head.ut -> ?v=<luciversion>-argon-<argon/js-version>
+	#   2) template/header.ut   -> ?v=<luciversion>-<pkgs_update_time>
+	# 后者在后面，所以真正生效的是 pkgs_update_time，即包数据库的 mtime。
+	# 两条都要动，否则用户装完还是旧页面。
+	for _db in /lib/apk/db/installed /usr/lib/opkg/status; do
+		[ -f "$$_db" ] && touch "$$_db" 2>/dev/null
+	done
 	for _jv in /www/luci-static/*/js-version; do
 		[ -f "$$_jv" ] && printf '%s' "$$(date +%s)" > "$$_jv" 2>/dev/null
 	done

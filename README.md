@@ -38,22 +38,22 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 
 ```sh
 # apk 系统
-wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.004/luci-app-mihomo-config-0.0.004-r1.apk
+wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.005/luci-app-mihomo-config-0.0.005-r1.apk
 apk add --allow-untrusted /tmp/a.apk
 
 # opkg 系统
-wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.004/luci-app-mihomo-config_0.0.004-r1_all.ipk
+wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.005/luci-app-mihomo-config_0.0.005-r1_all.ipk
 opkg install /tmp/a.ipk
 ```
 
-Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.004
+Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.005
 
 仓库 `dist/` 下也留了一份同样的文件，可以直接 raw 下载：
 
 | 文件 | 适用 | 安装 |
 |---|---|---|
-| `luci-app-mihomo-config_0.0.004-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
-| `luci-app-mihomo-config-0.0.004-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
+| `luci-app-mihomo-config_0.0.005-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
+| `luci-app-mihomo-config-0.0.005-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
 
 怎么判断自己是哪种：
 
@@ -66,12 +66,12 @@ command -v apk >/dev/null && echo apk || echo opkg
 ```sh
 # opkg
 wget -O /tmp/luci-app-mihomo-config.ipk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.004-r1_all.ipk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.005-r1_all.ipk
 opkg install /tmp/luci-app-mihomo-config.ipk
 
 # apk
 wget -O /tmp/luci-app-mihomo-config.apk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.004-r1.apk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.005-r1.apk
 apk add --allow-untrusted /tmp/luci-app-mihomo-config.apk
 ```
 
@@ -268,6 +268,113 @@ out=$(timeout -k 3 25 "$KERNEL" check 2>&1)
 
 > 只要 `uhttpd` 还是 `max_requests 3`，任何单个 RPC 都不能长阻塞。
 > 改 RPC 时先问自己：这玩意儿在断网时会卡多久？
+
+## 首屏为什么只发一个 RPC（`overview`）
+
+LuCI 每个 RPC 都是一次独立 HTTP，每次都要新起一个 lua CGI 进程。uhttpd 只有 3 个
+worker，4 个并发请求 + `render()` 里又补一次 `files` = 5 个请求挤 3 个口子，
+手机上就是「配置文件列表加载太慢」。
+
+现在首屏只发 **1 个** `overview`，一次拿回 `status + files + kernel_info + ui_info`：
+
+```sh
+m_overview() {   # rpcd 侧：四个字段拼一个对象
+	json_init; json_add_object "result"
+	_status_fields; _files_fields; _kernel_info_field; _ui_info_field
+	json_close_object; json_dump
+}
+```
+
+`overview` 失败（例如装了旧版 rpcd）时前端自动退回原来的 4 个并发请求，不会白屏。
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| 首屏 RPC 数 | 5 | **1** |
+| `overview` 耗时 | — | 0.20 s（含传输） |
+| `files` / `status` | 0.1 s / 0.05 s | 不变 |
+
+## 切换配置后重启又变回去了
+
+**这是最坑的一个。** 现象：在插件里切到 B 配置，热加载生效；一旦「停止 → 启动」，
+又跑回 A 配置了，列表里「使用中」标记也没了。
+
+根因是 `PUT /configs` **只热加载，不写盘**。而 `/etc/init.d/mihomo` 固定
+`procd -d /etc/mihomo`，进程只会读 `/etc/mihomo/config.yaml`。
+所以「切换」只改了内存里的运行时，磁盘上那份还是老配置。
+
+修法：`apply` 在热加载成功后把选中的文件**同步拷贝**到 `/etc/mihomo/config.yaml`
+（原来那份先存成 `config.yaml.bak`）：
+
+```sh
+if [ -f /etc/mihomo/config.yaml ] && ! cmp -s "$f" /etc/mihomo/config.yaml; then
+    cp -f /etc/mihomo/config.yaml /etc/mihomo/config.yaml.bak
+fi
+cp -f "$f" /etc/mihomo/config.yaml
+```
+
+「使用中」标记也跟着分两层兜底：
+
+1. `.active` 里记 `<文件名> <PID>`；
+2. PID 对不上（说明 mihomo 重启过）就用 `config.yaml` 的 **md5 反查**是哪一份。
+
+因为第 1 步已经把选中文件拷成 `config.yaml` 了，md5 必然匹配得上，重启后标记不会丢。
+
+## 装完新版浏览器还是旧页面
+
+LuCI 给每个 view 的 URL 拼 `?v=<resource_version>`，而这个版本串的取法是
+**「最后一个赢」**：
+
+```js
+document.querySelectorAll('script[src*="/luci.js"]')
+    .forEach(s => setenv.resource_version = /* 该 script 的 ?v= */);
+```
+
+iStoreOS 的 argon 主题页面上 `luci.js` 被加载了**两次**：
+
+| # | 来源 | 版本串 |
+|---|---|---|
+| 1 | `themes/argon/head.ut` | `<luciversion>-argon-<argon/js-version>` |
+| 2 | `template/header.ut` | `<luciversion>-<pkgs_update_time>` |
+
+第二次在后面，所以**真正生效的是 `pkgs_update_time`**，也就是
+`/lib/apk/db/installed` 的 mtime。只改 `argon/js-version` 完全无效。
+
+postinst / post-upgrade 两条都要动：
+
+```sh
+for _db in /lib/apk/db/installed /usr/lib/opkg/status; do
+	[ -f "$_db" ] && touch "$_db"
+done
+for _jv in /www/luci-static/*/js-version; do
+	[ -f "$_jv" ] && printf '%s' "$(date +%s)" > "$_jv"
+done
+```
+
+> 验证方法：`curl -s http://127.0.0.1/cgi-bin/luci/admin/services/<page> | grep luci.js`
+> 看第二个 `?v=` 有没有变。变了就说明浏览器一定会重取 view JS。
+
+## 切机场配置后 Web 面板打不开
+
+机场订阅给的 YAML 基本只有 `proxies` / `proxy-groups` / `rules`，没有
+`external-ui` 和 `external-controller`。切过去之后：
+
+- `/etc/mihomo/ui` 明明装着 31 个文件，面板却 404（`external-ui` 空）
+- 插件自己的 RPC 也调不到 API（`external-controller` 空）
+
+`sanitize` 现在缺哪条补哪条，已有的行原样保留，重复执行不会叠加：
+
+```sh
+if ! grep -qE '^[[:space:]]*external-controller:' "$_tmp"; then
+    _add="${_add}external-controller: 127.0.0.1:9090
+"
+fi
+if ! grep -qE '^[[:space:]]*external-ui:' "$_tmp"; then
+    _add="${_add}external-ui: ui
+"
+fi
+```
+
+注意 `external-ui` 改了必须**重启** mihomo 才挂载，热加载不生效。
 
 ## 从源码编译
 

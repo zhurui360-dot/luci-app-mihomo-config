@@ -26,7 +26,7 @@ from adb_writer import write_package
 # ---------------------------------------------------------------- 包元数据
 
 PKG_NAME = "luci-app-mihomo-config"
-PKG_VERSION = "0.0.004"
+PKG_VERSION = "0.0.005"
 PKG_RELEASE = "1"
 PKG_LICENSE = "MIT"
 PKG_MAINTAINER = "zhurui360"
@@ -62,9 +62,24 @@ rm -f /tmp/luci-indexcache.* 2>/dev/null
 rm -rf /tmp/luci-modulecache/ 2>/dev/null
 
 # 让浏览器重新加载前端资源。
-# LuCI 给每个 view 的 URL 拼的是 ?v=<resource_version>，而版本串取自主题目录下的
-# js-version 静态文件（argon 主题是 /www/luci-static/argon/js-version）。
-# 只覆盖 mihomo_config.js 不会改变它，用户装完新版本还会看到旧页面。
+#
+# LuCI 给每个 view 的 URL 拼 ?v=<resource_version>，版本串来自 luci.js 的初始化：
+#   document.querySelectorAll('script[src*="/luci.js"]')
+#       .forEach(s => setenv.resource_version = <最后一个的 ?v=>)
+# 是「最后一个赢」，不是第一个。
+#
+# iStoreOS 的页面上 luci.js 被加载了两次：
+#   1) themes/argon/head.ut   -> luci.js?v=<luciversion>-argon-<argon/js-version>
+#   2) template/header.ut     -> luci.js?v=<luciversion>-<pkgs_update_time>
+# 第二次在后面，所以真正生效的是 pkgs_update_time，也就是 /lib/apk/db/installed
+# （或 /usr/lib/opkg/status）的 mtime。
+#
+# 所以想强制浏览器重取 view JS，两条都得动：
+#   - touch 包数据库 -> 改 pkgs_update_time
+#   - 重写 js-version  -> 保险，主题分支将来若变成「第一个赢」也不至于失效
+for _db in /lib/apk/db/installed /usr/lib/opkg/status; do
+\t[ -f "$_db" ] && touch "$_db" 2>/dev/null
+done
 for _jv in /www/luci-static/*/js-version; do
 \t[ -f "$_jv" ] && printf '%s' "$(date +%s)" > "$_jv" 2>/dev/null
 done

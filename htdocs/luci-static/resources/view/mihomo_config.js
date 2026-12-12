@@ -2,6 +2,11 @@
 
 var callStatus = rpc.declare({ object: 'luci.mihomo_config', method: 'status',  expect: { result: {} } });
 var callFiles  = rpc.declare({ object: 'luci.mihomo_config', method: 'files',   expect: { result: {} } });
+/* 首屏一次拿全（status + files + kernel_info + ui_info）。
+ * LuCI 每个 RPC 都是一次独立 HTTP，要新起一个 lua CGI 进程；
+ * 4 个并发在 uhttpd max_requests=3 下必然排队，首屏肉眼可见地卡。
+ * 合并成 1 个请求后只占 1 个 worker。 */
+var callOverview = rpc.declare({ object: 'luci.mihomo_config', method: 'overview', expect: { result: {} } });
 var callRead   = rpc.declare({ object: 'luci.mihomo_config', method: 'read',    params: [ 'name' ], expect: { result: {} } });
 var callWrite  = rpc.declare({ object: 'luci.mihomo_config', method: 'write',   params: [ 'name', 'content' ], expect: { result: {} } });
 var callApply  = rpc.declare({ object: 'luci.mihomo_config', method: 'apply',   params: [ 'name' ], expect: { result: {} } });
@@ -124,13 +129,32 @@ transition:transform .18s cubic-bezier(.4,0,.2,1)}\
 .mc-switch input:checked+.mc-switch-track::after{transform:translateX(18px)}\
 .mc-switch input:focus-visible+.mc-switch-track{outline:2px solid var(--mc-accent);outline-offset:2px}\
 \
-.mc-table-wrap{margin-top:14px;border:1px solid var(--mc-line);border-radius:10px;overflow-x:auto}\
-.mc-table-wrap table.table{margin:0;border:0;width:100%}\
+.mc-table-wrap{margin-top:14px;border:1px solid var(--mc-line);border-radius:10px;overflow-x:auto;-webkit-overflow-scrolling:touch}\
+.mc-table-wrap table.table{margin:0;border:0;width:100%;table-layout:auto}\
 .mc-table-wrap .th,.mc-table-wrap .td{text-align:left;vertical-align:middle;padding:10px 12px}\
 .mc-table-wrap .th{font-size:12px;font-weight:600;color:var(--mc-dim);white-space:nowrap}\
+/* 文件名列：不允许被挤成竖排。min-width 撑住，超长用省略号，完整名放 title。 */\
+.mc-table-wrap .td:first-child,.mc-table-wrap .th:first-child{min-width:9em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\
+.mc-table-wrap .td:first-child strong{display:inline-block;max-width:14em;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}\
+/* 大小 / 时间列也不换行，否则 457px 宽度下会逐字断行 */\
+.mc-table-wrap .td:nth-child(2),.mc-table-wrap .th:nth-child(2),\
+.mc-table-wrap .td:nth-child(3),.mc-table-wrap .th:nth-child(3){white-space:nowrap}\
 .mc-table-wrap .th:last-child,.mc-table-wrap .td:last-child{text-align:right;white-space:nowrap}\
+/* 窄屏（手机）收起「修改时间」列，把空间让给文件名和操作按钮 */\
+@media (max-width:560px){.mc-table-wrap .td:nth-child(3),.mc-table-wrap .th:nth-child(3){display:none}}\
 .mc-table-wrap .td .cbi-button{padding:4px 11px!important;font-size:12px}\
-.mc-table-wrap .mc-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600;vertical-align:middle;margin-left:8px;color:var(--mc-ok);border:1px solid color-mix(in srgb,var(--mc-ok) 38%,transparent);background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
+/* 操作按钮组：宽屏一行右对齐；窄屏给操作列固定宽度，按钮两列网格，否则 td 被挤到 60px，flex 每按钮各占一行 */\
+.mc-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center}\
+.mc-actions .cbi-button{margin:0!important}\
+@media (max-width:560px){\
+.mc-table-wrap .th:last-child,.mc-table-wrap .td:last-child{width:9.5em}\
+.mc-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;justify-items:stretch}\
+.mc-actions .cbi-button{width:100%;text-align:center;padding:5px 4px!important;font-size:11px!important}\
+/* 3 个按钮：前两个占一行，删除跨两列铺满第二行 */\
+.mc-actions .cbi-button-remove{grid-column:1 / -1}\
+.mc-table-wrap .td:first-child strong{max-width:7em}\
+}\
+.mc-table-wrap .mc-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600;vertical-align:middle;margin-left:8px;white-space:nowrap;flex:0 0 auto;color:var(--mc-ok);border:1px solid color-mix(in srgb,var(--mc-ok) 38%,transparent);background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
 .mc-table-wrap .mc-badge .mc-dot{width:6px;height:6px;border-radius:50%;background:currentColor;animation:mc-pulse 2.4s ease-out infinite}\
 .mc-table-wrap tr.mc-active td{background:color-mix(in srgb,var(--mc-ok) 7%,transparent)}\
 .mc-table-wrap tr.mc-active .td:first-child{box-shadow:inset 3px 0 0 var(--mc-ok)}\
@@ -188,24 +212,42 @@ function trimVer(s) {
 
 return view.extend({
 	load: function() {
-		// 四个请求本来就并发；但 kernel_info / ui_info 任一 RPC 失败会让
-		// Promise.all 整体 reject、整页白屏。给它们单独兜底，页面照样出来。
-		function safe(p) {
-			return p.catch(function() { return { result: {} }; });
-		}
-		return Promise.all([
-			safe(callStatus()),
-			safe(callFiles()),
-			safe(callKInfo()),
-			safe(callUInfo())
-		]);
+		/* 首屏只发 1 个 RPC（overview），一次拿回 status + files + kernel_info + ui_info。
+		 * 之前是 4 个并发 + render 里又补一次 files，共 5 个请求；LuCI 每个 RPC 都要
+		 * 新起一个 lua CGI 进程，uhttpd max_requests=3 下必然排队，手机上看就是
+		 * 「配置文件加载太慢」。
+		 * overview 失败时退回老的 4 个并发，保证老版本 rpcd 也能用。 */
+		return callOverview().catch(function() {
+			function safe(p) {
+				return p.catch(function() { return { result: {} }; });
+			}
+			return Promise.all([
+				safe(callStatus()),
+				safe(callFiles()),
+				safe(callKInfo()),
+				safe(callUInfo())
+			]).then(function(r) {
+				/* 直接返回扁平对象：render 拿到的是 st，别再包一层 result */
+				return {
+					running: (r[0] && r[0].running) || 0,
+					autostart: (r[0] && r[0].autostart) || 0,
+					pid: (r[0] && r[0].pid) || '',
+					version: (r[0] && r[0].version) || '',
+					dir: (r[0] && r[0].dir) || '',
+					active: (r[1] && r[1].active) || '',
+					files: (r[1] && r[1].files) || [],
+					kernel_info: (r[2] && r[2].info) || '',
+					ui_info: (r[3] && r[3].info) || ''
+				};
+			});
+		});
 	},
 
 	render: function(data) {
 		var self = this;
-		var st = data[0] || {};
-		var kInfo = parseJson((data[2] && data[2].info) || '') || {};
-		var uInfo = parseJson((data[3] && data[3].info) || '') || {};
+		var st = data || {};
+		var kInfo = parseJson(st.kernel_info || '') || {};
+		var uInfo = parseJson(st.ui_info || '') || {};
 		var uInstalled = (uInfo.installed == 1);
 		var kv = shortVer(kInfo.version);
 		var uv = uInfo.version || '';
@@ -667,72 +709,74 @@ return view.extend({
 			]));
 		}
 
-		function refresh() {
-			return callFiles().then(function(r) {
-				/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
-				var files = (r && (r.files || (r.result && r.result.files))) || [];
-				var activeName = (r && (r.active || (r.result && r.result.active))) || '';
-				if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
-				var total = 0;
+		/* renderList 只负责画，不发请求。refresh 发请求后调它。
+		 * 首屏直接拿 load() 已经取回的 files 数据画，不再多发一次 RPC。 */
+		function renderList(r) {
+			/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
+			var files = (r && (r.files || (r.result && r.result.files))) || [];
+			var activeName = (r && (r.active || (r.result && r.result.active))) || '';
+			if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
+			var total = 0;
 
-				/* 使用中的排最前，方便一眼看出当前跑的是哪份 */
-				files.sort(function(a, b) {
-					var aa = (a && a.active) ? 1 : 0, bb = (b && b.active) ? 1 : 0;
-					return bb - aa;
-				});
+			/* 使用中的排最前，方便一眼看出当前跑的是哪份 */
+			files.sort(function(a, b) {
+				var aa = (a && a.active) ? 1 : 0, bb = (b && b.active) ? 1 : 0;
+				return bb - aa;
+			});
 
-				files.forEach(function(f) { total += parseInt(f.size || 0, 10); });
-				cfgVal.textContent = files.length + ' 份';
-				cfgSub.textContent = files.length
-					? ('合计 ' + fmtSize(total) + (activeName ? (' · 使用中：' + activeName) : ''))
-					: '还没有配置';
-				cfgPillText.textContent = files.length + ' 份';
+			files.forEach(function(f) { total += parseInt(f.size || 0, 10); });
+			cfgVal.textContent = files.length + ' 份';
+			cfgSub.textContent = files.length
+				? ('合计 ' + fmtSize(total) + (activeName ? (' · 使用中：' + activeName) : ''))
+				: '还没有配置';
+			cfgPillText.textContent = files.length + ' 份';
 
-				while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
-				if (!files.length) {
-					tbody.appendChild(E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td', colspan: 4 }, [
-							E('div', { 'class': 'mc-empty' }, [
-								E('div', { 'class': 'mc-empty-title' }, '还没有配置文件'),
-								E('div', { 'class': 'mc-empty-sub' },
-									'往 ' + (r && r.dir ? r.dir : '/etc/mihomo/profiles')
-									+ ' 里放 .yaml，或在上面选文件上传')
-							])
+			while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+			if (!files.length) {
+				tbody.appendChild(E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td', colspan: 4 }, [
+						E('div', { 'class': 'mc-empty' }, [
+							E('div', { 'class': 'mc-empty-title' }, '还没有配置文件'),
+							E('div', { 'class': 'mc-empty-sub' },
+								'往 ' + (r && r.dir ? r.dir : '/etc/mihomo/profiles')
+								+ ' 里放 .yaml，或在上面选文件上传')
 						])
-					]));
-					return;
-				}
-				files.forEach(function(f) {
-					var isActive = !!f.active || (!!activeName && f.name === activeName);
-					var nameKids = [ E('strong', {}, f.name) ];
-					if (isActive)
-						nameKids.push(E('span', { 'class': 'mc-badge' }, [ E('span', { 'class': 'mc-dot' }), '使用中' ]));
+					])
+				]));
+				return;
+			}
+			files.forEach(function(f) {
+				var isActive = !!f.active || (!!activeName && f.name === activeName);
+				/* title 放完整名：窄屏下文件名会被省略号截断，hover 还能看全 */
+				var nameKids = [ E('strong', { title: f.name }, f.name) ];
+				if (isActive)
+					nameKids.push(E('span', { 'class': 'mc-badge' }, [ E('span', { 'class': 'mc-dot' }), '使用中' ]));
 
-					/* 当前生效的那份不给「切换」，避免误点；其余正常 */
-					var swBtn = isActive
-						? E('button', { 'class': 'cbi-button cbi-button-apply', disabled: true, title: '当前正在使用' }, '使用中')
-						: E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
-							return callApply(f.name).then(function(a) {
-								notify(a && a.ok ? 'success' : 'danger',
-									a && a.ok ? ('已切换到 ' + f.name + '，热加载不断流') : ('切换失败：' + ((a && a.msg) || '')));
-								if (a && a.ok) refresh();
-							});
-						}) }, '切换');
+				/* 当前生效的那份不给「切换」，避免误点；其余正常 */
+				var swBtn = isActive
+					? E('button', { 'class': 'cbi-button cbi-button-apply', disabled: true, title: '当前正在使用' }, '使用中')
+					: E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
+						return callApply(f.name).then(function(a) {
+							notify(a && a.ok ? 'success' : 'danger',
+								a && a.ok ? ('已切换到 ' + f.name + '，热加载不断流') : ('切换失败：' + ((a && a.msg) || '')));
+							if (a && a.ok) refresh();
+						});
+					}) }, '切换');
 
-					tbody.appendChild(E('tr', { 'class': 'tr' + (isActive ? ' mc-active' : '') }, [
-						E('td', { 'class': 'td' }, nameKids),
-						E('td', { 'class': 'td' }, [ fmtSize(f.size) ]),
-						E('td', { 'class': 'td' }, [ f.mtime || '-' ]),
-						E('td', { 'class': 'td' }, [
+				tbody.appendChild(E('tr', { 'class': 'tr' + (isActive ? ' mc-active' : '') }, [
+					E('td', { 'class': 'td' }, nameKids),
+					E('td', { 'class': 'td' }, [ fmtSize(f.size) ]),
+					E('td', { 'class': 'td' }, [ f.mtime || '-' ]),
+					/* 操作列包一层 flex：窄屏下按钮可以折行，不会把表格撑出横向滚动条 */
+					E('td', { 'class': 'td' }, [
+						E('div', { 'class': 'mc-actions' }, [
 							E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
 								return callRead(f.name).then(function(x) {
 									if (!x || x.error) { notify('danger', (x && x.error) || '读取失败'); return; }
 									openEditor(x.name, x.content);
 								});
 							}) }, '查看/编辑'),
-							' ',
 							swBtn,
-							' ',
 							E('button', { 'class': 'cbi-button cbi-button-remove', click: ui.createHandlerFn(self, function() {
 								if (!confirm('确定删除 ' + f.name + ' ?')) return Promise.resolve();
 								return callDel(f.name).then(function(d) {
@@ -742,9 +786,13 @@ return view.extend({
 								});
 							}) }, '删除')
 						])
-					]));
-				});
-			}, function(err) {
+					])
+				]));
+			});
+		}
+
+		function refresh() {
+			return callFiles().then(renderList, function(err) {
 				cfgVal.textContent = '—';
 				cfgSub.textContent = '读取失败';
 				cfgPillText.textContent = '读取失败';
@@ -810,7 +858,9 @@ return view.extend({
 			editor
 		]);
 
-		refresh();
+		/* 首屏直接用 load() 已经取回的 files 画，不再多发一次 RPC。
+		 * 之前这里是 refresh()，等于首屏重复请求 files —— 白白多占一个 worker。 */
+		renderList(st);
 		/* 版本查询要打 GitHub。mihomo 停止时(=DNS 黑洞)这两个 check 各卡 30s+，
 		   uhttpd 只有 max_requests 3 个 worker，两个请求就把池子占满，
 		   后面「刷新」要读文件列表的请求只能排队 → 浏览器 XHR 超时。

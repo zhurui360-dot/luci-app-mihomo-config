@@ -59,6 +59,31 @@ sanitize() {
         sed -i '/^[[:space:]]*nameserver:[[:space:]]*$/a\    - 223.5.5.5\n    - 119.29.29.29' "$_tmp"
     fi
 
+    # 3) Web 面板 / API 兜底。
+    #    机场订阅给的配置基本都只有 proxies / proxy-groups / rules，
+    #    没有 external-ui，也没有 external-controller。切过去之后：
+    #      - /etc/mihomo/ui 明明装着 31 个文件，面板却打不开（external-ui 空）
+    #      - 插件自己的 RPC 也调不到 API（external-controller 空）
+    #    缺哪条补哪条，已有的行原样保留。
+    _add=""
+    if ! grep -qE '^[[:space:]]*external-controller:' "$_tmp"; then
+        _add="${_add}external-controller: 127.0.0.1:9090
+"
+    fi
+    if ! grep -qE '^[[:space:]]*external-ui:' "$_tmp"; then
+        _add="${_add}external-ui: ui
+"
+    fi
+    if [ -n "$SECRET" ] && ! grep -qE '^[[:space:]]*secret:' "$_tmp"; then
+        _add="${_add}secret: \"${SECRET}\"
+"
+    fi
+    if [ -n "$_add" ]; then
+        printf '%s' "$_add" > "$_tmp.n"
+        cat "$_tmp" >> "$_tmp.n"
+        mv "$_tmp.n" "$_tmp"
+    fi
+
     mv "$_tmp" "$_f"
     return 0
 }
@@ -118,6 +143,14 @@ case "$cmd" in
         code=$(curl -sS -o /tmp/.mihomo_apply_resp -w '%{http_code}' --max-time 30 -X PUT "$API" \
             "$@" -d "$body")
         if [ "$code" = "204" ] || [ "$code" = "200" ]; then
+            # 落盘：init 脚本固定 procd -d /etc/mihomo，mihomo 只会读
+            # /etc/mihomo/config.yaml。PUT /configs 只是热加载，不写盘，
+            # 所以「只热加载不落盘」的话一重启就回到旧配置，切换等于白做。
+            # 原 config.yaml 先留一份 .bak，免得用户手工改过的内容直接没了。
+            if [ -f /etc/mihomo/config.yaml ] && ! cmp -s "$f" /etc/mihomo/config.yaml; then
+                cp -f /etc/mihomo/config.yaml /etc/mihomo/config.yaml.bak 2>/dev/null
+            fi
+            cp -f "$f" /etc/mihomo/config.yaml 2>/dev/null
             # 记录当前生效配置，供列表区分「使用中 / 未使用」。
             # 同时记下 mihomo PID：进程重启后运行时配置会回到 config.yaml，
             # 标记里的 PID 跟当前对不上就说明标记已失效，列表那边会自动回退。

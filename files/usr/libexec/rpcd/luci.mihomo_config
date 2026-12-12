@@ -47,7 +47,13 @@ is_running() {
 
 # ---------- 方法实现 ----------
 
-m_status() {
+# 下面 emit_* 只往当前 json 对象里塞字段，不 init / 不 dump。
+# m_xxx 单个方法包一层给老前端用；m_overview 把四个一次吐出来给新前端用。
+# 为什么要合并：LuCI 每个 RPC 都是一次独立 HTTP，都要新起一个 lua CGI 进程。
+# 首屏 4 个并发请求在 uhttpd max_requests=3 下必然排队，手机上肉眼可见地卡。
+# 合并成 1 个请求后首屏只占 1 个 worker。
+
+emit_status_fields() {
 	local running=0 pid="" ver="" auto=0
 	is_running && running=1
 	pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
@@ -60,20 +66,14 @@ m_status() {
 	[ -z "$ver" ] && [ -x /usr/bin/mihomo ] && ver=$(/usr/bin/mihomo -v 2>/dev/null | head -1)
 	[ -f /etc/rc.d/S99mihomo ] && auto=1
 
-	json_init
-	json_add_object "result"
 	json_add_boolean "running" "$running"
 	json_add_boolean "autostart" "$auto"
 	json_add_string "pid" "$pid"
 	json_add_string "version" "$ver"
 	json_add_string "dir" "$DIR"
-	json_close_object
-	json_dump
 }
 
-m_files() {
-	json_init
-	json_add_object "result"
+emit_files_fields() {
 	# 把目录一起回给前端：列表空的时候页面上直接告诉用户该往哪放文件，
 	# 而不是干巴巴一句「还没有配置文件」
 	json_add_string "dir" "$DIR"
@@ -127,6 +127,36 @@ m_files() {
 		json_close_object
 	done
 	json_close_array
+}
+
+m_status() {
+	json_init
+	json_add_object "result"
+	emit_status_fields
+	json_close_object
+	json_dump
+}
+
+m_files() {
+	json_init
+	json_add_object "result"
+	emit_files_fields
+	json_close_object
+	json_dump
+}
+
+# 首屏一次性拿全：status + files + kernel_info + ui_info。
+# 1 个 HTTP 请求代替 4 个，uhttpd 只占 1 个 worker。
+m_overview() {
+	local kinfo uinfo
+	kinfo=$("$KERNEL" info 2>&1)
+	uinfo=$("$DASH" info 2>&1)
+	json_init
+	json_add_object "result"
+	emit_status_fields
+	emit_files_fields
+	json_add_string "kernel_info" "$kinfo"
+	json_add_string "ui_info" "$uinfo"
 	json_close_object
 	json_dump
 }
@@ -424,6 +454,7 @@ list)
 	# 空签名 = 不接受任何参数；必须显式声明参数名，否则 ubus 会过滤掉传入字段
 	json_add_object "status";  json_close_object
 	json_add_object "files";   json_close_object
+	json_add_object "overview"; json_close_object
 	json_add_object "read"
 		json_add_string "name" ""
 		json_close_object
@@ -466,6 +497,7 @@ call)
 	case "$2" in
 		status)  m_status ;;
 		files)   m_files ;;
+		overview) m_overview ;;
 		read)    m_read ;;
 		write)   m_write ;;
 		apply)   m_apply ;;
