@@ -65,22 +65,56 @@ GH_FALLBACK_IPS="140.82.112.3 140.82.113.3 140.82.114.3 140.82.116.3 20.205.243.
 GH_TIMEOUT="${MIHOMO_CFG_GH_TIMEOUT:-600}"
 GH_BASE_CACHE=/tmp/.mihomo-ghbase
 
+# 探测超时：并发探测时每个源只用这么点时间。比原来的 20s 短很多，
+# 因为 8 个源同时跑，总耗时就是最慢那个，不需要给单源留长超时。
+GH_PROBE_TIMEOUT="${MIHOMO_CFG_GH_PROBE_TIMEOUT:-6}"
+
+# 死源黑名单：探测失败的源记下来，30 分钟内不再试。
+# 不记的话每次刷新都要在 github.com 这种死源上白等一个超时。
+GH_DEAD=/tmp/.mihomo-ghdead
+GH_DEAD_TTL="${MIHOMO_CFG_GH_DEAD_TTL:-600}"
+
+# DNS 结果缓存。断网时同一个域名会被问 N 遍（每个源都要钉 IP），
+# 而每次问不通的公共 DNS 要等超时，累加起来就是几十秒。
+DNS_CACHE=/tmp/.mihomo-dnscache
+DNS_TTL="${MIHOMO_CFG_DNS_TTL:-300}"
+
 # 只取第一个 A 记录。busybox nslookup 的 Server 行是 "Address: 1.1.1.1:53"，
 # 带端口，下面的正则只认纯 IPv4，顺手就把它滤掉了。
+#
+# timeout 2 是必须的：mihomo 停掉后 dnsmasq 上游还钉在 127.0.0.1#1053，
+# 解析不存在的域名时会一直等上游；1.1.1.1 / 8.8.8.8 在墙内也常超时。
+# 不封顶的话单个域名能吃掉 20s+，8 个源乘下来就是几分钟。
 dns_lookup() {
-	nslookup "$1" ${2:+"$2"} 2>/dev/null \
+	timeout 2 nslookup "$1" ${2:+"$2"} 2>/dev/null \
 		| sed -n 's/^Address:[[:space:]]*//p' \
 		| grep -E '^[0-9]+([.][0-9]+){3}$' \
 		| head -1
 }
 
-# 先系统 DNS，再公共 DNS
+_dns_cached() {
+	[ -f "$DNS_CACHE" ] || return 1
+	awk -v h="$1" -v n="$(date +%s)" \
+		'$1==h && $3>n {print $2; f=1; exit} END{exit f?0:1}' \
+		"$DNS_CACHE" 2>/dev/null
+}
+
+_dns_store() {
+	printf '%s %s %s\n' "$1" "$2" "$(( $(date +%s) + DNS_TTL ))" >> "$DNS_CACHE" 2>/dev/null
+	if [ "$(wc -l < "$DNS_CACHE" 2>/dev/null || echo 0)" -gt 200 ]; then
+		tail -80 "$DNS_CACHE" > "$DNS_CACHE.tmp" 2>/dev/null && mv "$DNS_CACHE.tmp" "$DNS_CACHE"
+	fi
+}
+
+# 先缓存，再系统 DNS，最后公共 DNS
 host_ip() {
-	_ip=$(dns_lookup "$1")
-	[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+	_h="$1"
+	_c=$(_dns_cached "$_h") && [ -n "$_c" ] && { echo "$_c"; return 0; }
+	_ip=$(dns_lookup "$_h")
+	[ -n "$_ip" ] && { _dns_store "$_h" "$_ip"; echo "$_ip"; return 0; }
 	for _d in $PUB_DNS; do
-		_ip=$(dns_lookup "$1" "$_d")
-		[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+		_ip=$(dns_lookup "$_h" "$_d")
+		[ -n "$_ip" ] && { _dns_store "$_h" "$_ip"; echo "$_ip"; return 0; }
 	done
 	return 1
 }
@@ -151,17 +185,100 @@ _gh_curl() {
 	return 1
 }
 
-# 最近一次成功的下载源排最前，省得每次从第一个开始白等
+# 探测专用 curl：短超时 + 钉 IP，不做 fallback IP 遍历。
+# 并发跑 8 个源时总耗时 = 最慢那个（约 GH_PROBE_TIMEOUT），而不是 8 倍。
+#
+# 两个变体：curl_probe 走 HEAD（读 302 Location），curl_probe_get 走 GET（读 body）。
+_probe_resolve() {
+	_h=$(arg_host "$@")
+	_rs=""
+	if [ -n "$_h" ]; then
+		_ip=$(host_ip "$_h" 2>/dev/null)
+		[ -n "$_ip" ] && _rs="--resolve $_h:443:$_ip --resolve $_h:80:$_ip"
+	fi
+	printf '%s' "$_rs"
+}
+
+curl_probe() {
+	_rs=$(_probe_resolve "$@")
+	if [ -n "$PROXY" ]; then
+		curl -sI --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" -x "$PROXY" $_rs "$@" 2>/dev/null
+	else
+		curl -sI --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" $_rs "$@" 2>/dev/null
+	fi
+}
+
+curl_probe_get() {
+	_rs=$(_probe_resolve "$@")
+	if [ -n "$PROXY" ]; then
+		curl -sSL --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" -x "$PROXY" $_rs "$@" 2>/dev/null
+	else
+		curl -sSL --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" $_rs "$@" 2>/dev/null
+	fi
+}
+
+# 下载专用：钉 IP + 长超时，跳过系统 DNS。
+#
+# 为什么不能直接用 curl_gh：它的第一步是「常规请求」，也就是让 curl 自己查
+# /etc/resolv.conf。mihomo 停着的时候那里是 127.0.0.1，而 dnsmasq 上游
+# 127.0.0.1#1053 已经没人应答，curl 每次 name lookup 要等 5.5s，加上
+# --retry 1 就是 11s。8 个源逐个白等，光 DNS 就吃掉一分半 —— 实测正是
+# 这个原因让 200s 都下不完一个内核。
+#
+# 这里先把 URL host 和所有 CDN 跳转目标解析好钉住，curl 全程不碰 DNS。
+curl_dl() {
+	_h=$(arg_host "$@")
+	_rs=""
+	for _x in $_h $GH_CDN_HOSTS; do
+		_ip=$(host_ip "$_x" 2>/dev/null) || continue
+		_rs="$_rs --resolve $_x:443:$_ip --resolve $_x:80:$_ip"
+	done
+	if [ -n "$PROXY" ]; then
+		curl -sSL --connect-timeout 5 --max-time "$GH_TIMEOUT" --retry 1 -x "$PROXY" $_rs "$@" 2>/dev/null
+	else
+		curl -sSL --connect-timeout 5 --max-time "$GH_TIMEOUT" --retry 1 $_rs "$@" 2>/dev/null
+	fi
+}
+
+# 最近一次成功的下载源排最前，省得每次从第一个开始白等；
+# 近期探测失败的源直接跳过，避免每次刷新都白等一个超时。
 gh_bases() {
+	_now=$(date +%s)
+	_out=""
 	_lb=$(cat "$GH_BASE_CACHE" 2>/dev/null)
-	[ -n "$_lb" ] && printf '%s ' "$_lb"
+	[ -n "$_lb" ] && _out="$_lb "
 	for _b in $GH_DOWNLOAD_BASES; do
 		[ "$_b" = "$_lb" ] && continue
-		printf '%s ' "$_b"
+		if [ -f "$GH_DEAD" ]; then
+			_ts=$(awk -v b="$_b" '$1==b {t=$2} END{print t}' "$GH_DEAD" 2>/dev/null)
+			if [ -n "$_ts" ] && [ $((_now - _ts)) -lt "$GH_DEAD_TTL" ]; then
+				continue
+			fi
+		fi
+		_out="$_out$_b "
 	done
+	# 全被拉黑说明黑名单过期了（或上次网络整体抽风），清掉重来：
+	# 宁可慢也不能一个源都不试。
+	if [ -z "$_out" ]; then
+		rm -f "$GH_DEAD" 2>/dev/null
+		printf '%s ' $GH_DOWNLOAD_BASES
+		return
+	fi
+	printf '%s' "$_out"
 }
 
 gh_base_hit() { printf '%s' "$1" > "$GH_BASE_CACHE" 2>/dev/null; }
+
+gh_base_dead() {
+	printf '%s %s\n' "$1" "$(date +%s)" >> "$GH_DEAD" 2>/dev/null
+}
+
+# 探测成功后把它从黑名单里摘掉（awk 原地重写，busybox 没有 sed -i 的可靠原地语义）
+gh_base_live() {
+	[ -f "$GH_DEAD" ] || return 0
+	awk -v b="$1" '$1!=b' "$GH_DEAD" > "$GH_DEAD.tmp" 2>/dev/null \
+		&& mv "$GH_DEAD.tmp" "$GH_DEAD"
+}
 
 # 设备架构识别，按可信度依次尝试：
 #   1. /etc/openwrt_release 的 DISTRIB_ARCH —— 最准。iStoreOS / OpenWrt 都会写，
@@ -346,38 +463,117 @@ local_ver() {
 # 为什么不用 api.github.com：匿名 API 只有 60 次/小时，点几下「检查最新版」就
 # 403 rate limit 了（实测就这么被打满的），而且镜像转发的还是同一个受限出口。
 # 改成读 releases/latest 的 302 Location，纯网页跳转，不消耗任何 API 配额。
+#
+# 并发探测：8 个源同时发 HEAD，总耗时 = 最慢那个（≈ GH_PROBE_TIMEOUT），
+# 而不是串行累加。之前串行实测 91s，RPC 层 25s 硬超时直接砍掉 → 用户看到
+# 的就是「更新不了内核」。并发后 3~6s 出结果。
+#
+# 失败源记进黑名单（GH_DEAD），30 分钟内不再试；成功的排到最前。
 gh_latest_tag() {
-	repo="${1:-$GH_REPO}"
-	round=1
-	# 两轮重试：首次装插件时刚拉起 curl，DNS/TLS 偶发失败会让内核整装白跑
-	while [ "$round" -le 2 ]; do
-		for base in $(gh_bases); do
-			tag=$(curl_head -o /dev/null -w '%{redirect_url}' \
-				"${base}/${repo}/releases/latest" 2>/dev/null \
-				| sed -n 's#.*/releases/tag/##p' | head -1)
-			[ -n "$tag" ] && { gh_base_hit "$base"; echo "$tag"; return 0; }
+	_repo="${1:-$GH_REPO}"
+	_round=1
+	while [ "$_round" -le 2 ]; do
+		_bases=$(gh_bases)
+		if [ -z "$_bases" ]; then
+			_round=$((_round + 1))
+			[ "$_round" -le 2 ] && sleep 1
+			continue
+		fi
+		_d="/tmp/.ghp.$$.$_round"
+		rm -rf "$_d" 2>/dev/null
+		mkdir -p "$_d" 2>/dev/null || { _round=$((_round + 1)); continue; }
+
+		_i=0
+		for _b in $_bases; do
+			_i=$((_i + 1))
+			(
+				_res=$(curl_probe -o /dev/null -w '%{http_code} %{redirect_url}' \
+					"${_b}/${_repo}/releases/latest" 2>/dev/null)
+				_code=${_res%% *}
+				case "$_res" in
+					*/releases/tag/*)
+						printf '%s\n' "$_res" \
+							| sed -n 's#.*/releases/tag/##p' | head -1 > "$_d/$_i"
+						;;
+					*)
+						# 000 = 连不上，这才是死源。
+						# 200/302 但拿不到 tag 的（gh-proxy.com 只代理文件，
+						# 页面请求会回它自己的首页）只是不支持页面代理，
+						# 不能拉黑 —— 它对 releases/download 是好的。
+						case "$_code" in
+							000|"") printf 'DEAD\n' > "$_d/$_i.dead" ;;
+						esac
+						;;
+				esac
+			) &
 		done
-		round=$((round + 1))
-		[ "$round" -le 2 ] && sleep 1
+		wait
+
+		# 按 gh_bases 的优先级取第一个成功的
+		_i=0
+		_win=""
+		_win_t=""
+		for _b in $_bases; do
+			_i=$((_i + 1))
+			if [ -s "$_d/$_i" ]; then
+				if [ -z "$_win" ]; then
+					_win="$_b"
+					_win_t=$(head -1 "$_d/$_i")
+				fi
+			elif [ -f "$_d/$_i.dead" ]; then
+				gh_base_dead "$_b"
+			fi
+		done
+		rm -rf "$_d" 2>/dev/null
+
+		if [ -n "$_win" ] && [ -n "$_win_t" ]; then
+			gh_base_hit "$_win"
+			gh_base_live "$_win"
+			printf '%s\n' "$_win_t"
+			return 0
+		fi
+		_round=$((_round + 1))
+		[ "$_round" -le 2 ] && sleep 1
 	done
 	return 1
 }
 
 # 列出某个 tag 下的资源名（一行一个）。
 # 走 releases/expanded_assets/<tag> 这个 HTML 片段，同样不碰 API。
+# 并发策略同 gh_latest_tag：8 个源一起打，先成功的胜出。
 gh_assets_of() {
-	repo="$1"; tag="$2"
-	for base in $(gh_bases); do
-		html=$(curl_gh --connect-timeout 5 --max-time 60 \
-			"${base}/${repo}/releases/expanded_assets/${tag}" 2>/dev/null)
-		[ -n "$html" ] || continue
-		gh_base_hit "$base"
-		printf '%s' "$html" \
-			| tr '<' '\n' \
-			| sed -n 's#.*releases/download/[^/]*/\([^"/?]*\)".*#\1#p' \
-			| sed '/^$/d' | sort -u
-		return 0
+	_repo="$1"; _tag="$2"
+	_bases=$(gh_bases)
+	[ -n "$_bases" ] || return 1
+	_d="/tmp/.gha.$$"
+	rm -rf "$_d" 2>/dev/null
+	mkdir -p "$_d" 2>/dev/null || return 1
+
+	_i=0
+	for _b in $_bases; do
+		_i=$((_i + 1))
+		(
+			_html=$(curl_probe_get -o - "${_b}/${_repo}/releases/expanded_assets/${_tag}" 2>/dev/null)
+			[ -n "$_html" ] && printf '%s' "$_html" > "$_d/$_i"
+		) &
 	done
+	wait
+
+	_i=0
+	for _b in $_bases; do
+		_i=$((_i + 1))
+		if [ -s "$_d/$_i" ]; then
+			gh_base_hit "$_b"
+			gh_base_live "$_b"
+			tr '<' '\n' < "$_d/$_i" \
+				| sed -n 's#.*releases/download/[^/]*/\([^"/?]*\)".*#\1#p' \
+				| sed '/^$/d' | sort -u
+			rm -rf "$_d" 2>/dev/null
+			return 0
+		fi
+		gh_base_dead "$_b"
+	done
+	rm -rf "$_d" 2>/dev/null
 	return 1
 }
 
@@ -664,14 +860,23 @@ cmd_official() {
 		for base in $(gh_bases); do
 			url="${base}/${GH_REPO}/releases/download/${tag}/${name}"
 			echo "GET $url"
-			code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
-			if [ "$code" = "200" ] && [ -s "$out" ]; then
+			code=$(curl_dl -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
+			# 只认 200 不够：镜像限流/出错时会回 200 但内容是 HTML
+			# （实测 ghproxy.net 就这样，16MB 的错误页）。gzip -t 一验就知道。
+			if [ "$code" = "200" ] && [ -s "$out" ] && gzip -t "$out" 2>/dev/null; then
 				got="$out"
 				gh_base_hit "$base"
+				gh_base_live "$base"
 				echo "已下载: $name ($(fsize "$out") 字节)"
 				break
 			fi
-			tried="$tried\n  $url -> $code"
+			[ "$code" = "200" ] && tried="$tried\n  $url -> 200 但内容不是 gzip"
+			[ "$code" != "200" ] && tried="$tried\n  $url -> $code"
+			# 000 = 连不上（DNS/TCP/TLS 全失败），这个源可以拉黑；
+			# 404/403 是文件层面的问题，拉黑会误伤（比如该架构没这个归档）
+			case "$code" in
+				000|"") gh_base_dead "$base" ;;
+			esac
 			rm -f "$out"
 		done
 		[ -n "$got" ] && break
@@ -704,7 +909,7 @@ cmd_mirror() {
 	ver="${2:-mirror-$(date +%Y%m%d%H%M)}"
 	out="$WORK/mirror.$$"
 	echo "GET $url"
-	code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
+	code=$(curl_dl -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
 	[ "$code" = "200" ] || { echo "ERROR: 下载失败 HTTP $code"; rm -f "$out"; exit 1; }
 	echo "已下载 $(fsize "$out") 字节"
 

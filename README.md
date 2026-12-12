@@ -38,22 +38,22 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 
 ```sh
 # apk 系统
-wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.006/luci-app-mihomo-config-0.0.006-r1.apk
+wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.007/luci-app-mihomo-config-0.0.007-r1.apk
 apk add --allow-untrusted /tmp/a.apk
 
 # opkg 系统
-wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.006/luci-app-mihomo-config_0.0.006-r1_all.ipk
+wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.007/luci-app-mihomo-config_0.0.007-r1_all.ipk
 opkg install /tmp/a.ipk
 ```
 
-Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.006
+Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.007
 
 仓库 `dist/` 下也留了一份同样的文件，可以直接 raw 下载：
 
 | 文件 | 适用 | 安装 |
 |---|---|---|
-| `luci-app-mihomo-config_0.0.006-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
-| `luci-app-mihomo-config-0.0.006-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
+| `luci-app-mihomo-config_0.0.007-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
+| `luci-app-mihomo-config-0.0.007-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
 
 怎么判断自己是哪种：
 
@@ -66,12 +66,12 @@ command -v apk >/dev/null && echo apk || echo opkg
 ```sh
 # opkg
 wget -O /tmp/luci-app-mihomo-config.ipk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.006-r1_all.ipk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.007-r1_all.ipk
 opkg install /tmp/luci-app-mihomo-config.ipk
 
 # apk
 wget -O /tmp/luci-app-mihomo-config.apk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.006-r1.apk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.007-r1.apk
 apk add --allow-untrusted /tmp/luci-app-mihomo-config.apk
 ```
 
@@ -268,6 +268,55 @@ out=$(timeout -k 3 25 "$KERNEL" check 2>&1)
 
 > 只要 `uhttpd` 还是 `max_requests 3`，任何单个 RPC 都不能长阻塞。
 > 改 RPC 时先问自己：这玩意儿在断网时会卡多久？
+>
+> 上面那版的 25 s 只是「不拖死面板」，体验上还是转半天才报错。
+> 0.0.007 把探测本身做到了 6 s 以内，见下一节。
+
+## 没开代理时「更新不了内核」到底慢在哪
+
+现象：mihomo 停着（= 没科学上网），点「检查最新版」转很久，最后报失败。
+
+先量了一下，`mihomo-kernel.sh check` 单独跑 **91 秒**才返回 —— 而 RPC 层有
+`timeout -k 3 25` 硬超时，**必然被杀**。所以「连不上」是假象，真相是「太慢」。
+
+三个串行放大器叠在一起：
+
+1. `gh_latest_tag` 遍历 8 个下载源，每个都跑一遍三级兜底（常规 → 钉 IP → 内置 IP）
+2. curl 的「常规」那步要读 `/etc/resolv.conf` = `127.0.0.1`，而 dnsmasq 上游
+   `127.0.0.1#1053` 已经没人应答 —— **每次 name lookup 等 5.5 s，`--retry 1` 再翻倍 = 11 s**
+3. github.com 直连不通时还要把 5 个内置 IP 各试一遍
+
+改法（`mihomo-kernel.sh` 和 `mihomo-dashboard.sh` 同构）：
+
+| 改动 | 作用 |
+|---|---|
+| **并发探测** | 8 个源同时发 HEAD，总耗时 = 最慢那个，不再累加 |
+| **`curl_probe`** | 探测时钉 IP + 3 s 连接超时，跳过系统 DNS |
+| **`curl_dl`** | 下载时钉 IP + 长超时，同样不碰 `/etc/resolv.conf` |
+| **DNS 缓存** | `/tmp/.mihomo-dnscache`，300 s TTL |
+| **死源黑名单** | `/tmp/.mihomo-ghdead`，连不上的源 10 分钟内跳过 |
+| **`timeout 2 nslookup`** | 解析失败的域名不再无限等上游 |
+
+实测（iStoreOS 25.12.6，mihomo 停止 + DNS 黑洞）：
+
+| 操作 | 修复前 | 修复后 |
+|---|---|---|
+| `mihomo-kernel.sh check` | 91 s（RPC 25 s 截断 → 失败） | **5.2 s** |
+| 同上，热态 | — | **0.97 s** |
+| `mihomo-dashboard.sh check` | 同量级 | **1.5 s** |
+| `install release` 全流程（22 MB 下载 + 校验 + 替换） | 200 s 跑不完 | **18 s** |
+| RPC `kernel_check` 冷启动 | 25 s 超时 | **6.2 s** |
+
+两个坑值得记：
+
+**1. 只有 HTTP 000 才算死源。** `gh-proxy.com` 请求 `releases/latest` 会回 200
+（它自己首页 —— 这个镜像只代理文件，不代理页面），但下载
+`releases/download/*.gz` 完全正常（实测 22.7 MB，gzip 有效）。按「拿不到 tag
+就是失败」一刀切会把它误拉黑，少一个能用的下载源。
+
+**2. 200 不代表拿到了文件。** `ghproxy.net` 限流时回 200 的 HTML 错误页（16 MB）。
+所以下载后要验内容：内核用 `gzip -t`，面板用文件头 `PK`，不通过就换下一个源，
+否则会拿一个 HTML 页面去替换内核。
 
 ## 首屏为什么只发一个 RPC（`overview`）
 

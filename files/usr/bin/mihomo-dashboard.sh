@@ -41,19 +41,43 @@ GH_FALLBACK_IPS="140.82.112.3 140.82.113.3 140.82.114.3 140.82.116.3 20.205.243.
 GH_TIMEOUT="${MIHOMO_CFG_GH_TIMEOUT:-600}"
 GH_BASE_CACHE=/tmp/.mihomo-ghbase
 
+# 探测超时 / 死源黑名单 / DNS 缓存，语义见 mihomo-kernel.sh 同名段
+GH_PROBE_TIMEOUT="${MIHOMO_CFG_GH_PROBE_TIMEOUT:-6}"
+GH_DEAD=/tmp/.mihomo-ghdead
+GH_DEAD_TTL="${MIHOMO_CFG_GH_DEAD_TTL:-600}"
+DNS_CACHE=/tmp/.mihomo-dnscache
+DNS_TTL="${MIHOMO_CFG_DNS_TTL:-300}"
+
+# timeout 2 见 mihomo-kernel.sh：mihomo 停掉后解析不存在的域名会一直等上游
 dns_lookup() {
-	nslookup "$1" ${2:+"$2"} 2>/dev/null \
+	timeout 2 nslookup "$1" ${2:+"$2"} 2>/dev/null \
 		| sed -n 's/^Address:[[:space:]]*//p' \
 		| grep -E '^[0-9]+([.][0-9]+){3}$' \
 		| head -1
 }
 
+_dns_cached() {
+	[ -f "$DNS_CACHE" ] || return 1
+	awk -v h="$1" -v n="$(date +%s)" \
+		'$1==h && $3>n {print $2; f=1; exit} END{exit f?0:1}' \
+		"$DNS_CACHE" 2>/dev/null
+}
+
+_dns_store() {
+	printf '%s %s %s\n' "$1" "$2" "$(( $(date +%s) + DNS_TTL ))" >> "$DNS_CACHE" 2>/dev/null
+	if [ "$(wc -l < "$DNS_CACHE" 2>/dev/null || echo 0)" -gt 200 ]; then
+		tail -80 "$DNS_CACHE" > "$DNS_CACHE.tmp" 2>/dev/null && mv "$DNS_CACHE.tmp" "$DNS_CACHE"
+	fi
+}
+
 host_ip() {
-	_ip=$(dns_lookup "$1")
-	[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+	_h="$1"
+	_c=$(_dns_cached "$_h") && [ -n "$_c" ] && { echo "$_c"; return 0; }
+	_ip=$(dns_lookup "$_h")
+	[ -n "$_ip" ] && { _dns_store "$_h" "$_ip"; echo "$_ip"; return 0; }
 	for _d in $PUB_DNS; do
-		_ip=$(dns_lookup "$1" "$_d")
-		[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+		_ip=$(dns_lookup "$_h" "$_d")
+		[ -n "$_ip" ] && { _dns_store "$_h" "$_ip"; echo "$_ip"; return 0; }
 	done
 	return 1
 }
@@ -120,15 +144,85 @@ _gh_curl() {
 }
 
 gh_bases() {
+	_now=$(date +%s)
+	_out=""
 	_lb=$(cat "$GH_BASE_CACHE" 2>/dev/null)
-	[ -n "$_lb" ] && printf '%s ' "$_lb"
+	[ -n "$_lb" ] && _out="$_lb "
 	for _b in $GH_DOWNLOAD_BASES; do
 		[ "$_b" = "$_lb" ] && continue
-		printf '%s ' "$_b"
+		if [ -f "$GH_DEAD" ]; then
+			_ts=$(awk -v b="$_b" '$1==b {t=$2} END{print t}' "$GH_DEAD" 2>/dev/null)
+			if [ -n "$_ts" ] && [ $((_now - _ts)) -lt "$GH_DEAD_TTL" ]; then
+				continue
+			fi
+		fi
+		_out="$_out$_b "
 	done
+	if [ -z "$_out" ]; then
+		rm -f "$GH_DEAD" 2>/dev/null
+		printf '%s ' $GH_DOWNLOAD_BASES
+		return
+	fi
+	printf '%s' "$_out"
 }
 
 gh_base_hit() { printf '%s' "$1" > "$GH_BASE_CACHE" 2>/dev/null; }
+
+gh_base_dead() {
+	printf '%s %s\n' "$1" "$(date +%s)" >> "$GH_DEAD" 2>/dev/null
+}
+
+gh_base_live() {
+	[ -f "$GH_DEAD" ] || return 0
+	awk -v b="$1" '$1!=b' "$GH_DEAD" > "$GH_DEAD.tmp" 2>/dev/null \
+		&& mv "$GH_DEAD.tmp" "$GH_DEAD"
+}
+
+# 探测专用 curl：短超时 + 钉 IP，不做 fallback IP 遍历
+_probe_resolve() {
+	_h=$(arg_host "$@")
+	_rs=""
+	if [ -n "$_h" ]; then
+		_ip=$(host_ip "$_h" 2>/dev/null)
+		[ -n "$_ip" ] && _rs="--resolve $_h:443:$_ip --resolve $_h:80:$_ip"
+	fi
+	printf '%s' "$_rs"
+}
+
+curl_probe() {
+	_rs=$(_probe_resolve "$@")
+	if [ -n "$PROXY" ]; then
+		curl -sI --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" -x "$PROXY" $_rs "$@" 2>/dev/null
+	else
+		curl -sI --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" $_rs "$@" 2>/dev/null
+	fi
+}
+
+curl_probe_get() {
+	_rs=$(_probe_resolve "$@")
+	if [ -n "$PROXY" ]; then
+		curl -sSL --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" -x "$PROXY" $_rs "$@" 2>/dev/null
+	else
+		curl -sSL --connect-timeout 3 --max-time "$GH_PROBE_TIMEOUT" $_rs "$@" 2>/dev/null
+	fi
+}
+
+# 下载专用：钉 IP + 长超时，跳过系统 DNS。
+# 见 mihomo-kernel.sh 同名函数：curl 自己查 127.0.0.1 时每次要等 5.5s×retry，
+# 8 个源逐个白等就把安装拖死。
+curl_dl() {
+	_h=$(arg_host "$@")
+	_rs=""
+	for _x in $_h $GH_CDN_HOSTS; do
+		_ip=$(host_ip "$_x" 2>/dev/null) || continue
+		_rs="$_rs --resolve $_x:443:$_ip --resolve $_x:80:$_ip"
+	done
+	if [ -n "$PROXY" ]; then
+		curl -sSL --connect-timeout 5 --max-time "$GH_TIMEOUT" --retry 1 -x "$PROXY" $_rs "$@" 2>/dev/null
+	else
+		curl -sSL --connect-timeout 5 --max-time "$GH_TIMEOUT" --retry 1 $_rs "$@" 2>/dev/null
+	fi
+}
 
 json_esc() {
 	echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
@@ -162,19 +256,67 @@ ui_dir() {
 # 点几下「检查最新版」就 403 rate limit（镜像转发的是同一个受限出口，救不了）。
 # 读 releases/latest 的 302 Location 即可，纯网页跳转，零配额消耗。
 #
-# 重试两轮：首次装插件时 curl 刚起来 DNS 可能还没热，单次失败会让整个
-# 面板安装白跑（实测在 iStoreOS 上偶发）。302 是幂等请求，重试零成本。
+# 并发探测：所有源同时打，总耗时 = 最慢那个。串行时断网要 90s+，
+# RPC 层 25s 硬超时就砍掉了，用户看到的是「更新不了」。
 latest_ver() {
-	round=1
-	while [ "$round" -le 2 ]; do
-		for base in $(gh_bases); do
-			tag=$(curl_head -o /dev/null -w '%{redirect_url}' \
-				"${base}/${GH_REPO}/releases/latest" 2>/dev/null \
-				| sed -n 's#.*/releases/tag/##p' | head -1)
-			[ -n "$tag" ] && { gh_base_hit "$base"; echo "$tag"; return 0; }
+	_round=1
+	while [ "$_round" -le 2 ]; do
+		_bases=$(gh_bases)
+		if [ -z "$_bases" ]; then
+			_round=$((_round + 1))
+			[ "$_round" -le 2 ] && sleep 1
+			continue
+		fi
+		_d="/tmp/.ghd.$$.$_round"
+		rm -rf "$_d" 2>/dev/null
+		mkdir -p "$_d" 2>/dev/null || { _round=$((_round + 1)); continue; }
+
+		_i=0
+		for _b in $_bases; do
+			_i=$((_i + 1))
+			(
+				_res=$(curl_probe -o /dev/null -w '%{http_code} %{redirect_url}' \
+					"${_b}/${GH_REPO}/releases/latest" 2>/dev/null)
+				_code=${_res%% *}
+				case "$_res" in
+					*/releases/tag/*)
+						printf '%s\n' "$_res" \
+							| sed -n 's#.*/releases/tag/##p' | head -1 > "$_d/$_i"
+						;;
+					*)
+						case "$_code" in
+							000|"") printf 'DEAD\n' > "$_d/$_i.dead" ;;
+						esac
+						;;
+				esac
+			) &
 		done
-		round=$((round + 1))
-		[ "$round" -le 2 ] && sleep 1
+		wait
+
+		_i=0
+		_win=""
+		_win_t=""
+		for _b in $_bases; do
+			_i=$((_i + 1))
+			if [ -s "$_d/$_i" ]; then
+				if [ -z "$_win" ]; then
+					_win="$_b"
+					_win_t=$(head -1 "$_d/$_i")
+				fi
+			elif [ -f "$_d/$_i.dead" ]; then
+				gh_base_dead "$_b"
+			fi
+		done
+		rm -rf "$_d" 2>/dev/null
+
+		if [ -n "$_win" ] && [ -n "$_win_t" ]; then
+			gh_base_hit "$_win"
+			gh_base_live "$_win"
+			printf '%s\n' "$_win_t"
+			return 0
+		fi
+		_round=$((_round + 1))
+		[ "$_round" -le 2 ] && sleep 1
 	done
 	return 0
 }
@@ -496,14 +638,22 @@ cmd_install() {
 	for base in $(gh_bases); do
 		url="${base}/${GH_REPO}/releases/download/${target}/${GH_ASSET}"
 		echo "GET $url"
-		code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
-		if [ "$code" = "200" ] && [ -s "$out" ]; then
-			got="$out"; gh_base_hit "$base"
+		code=$(curl_dl -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
+		# 200 不代表拿到了 zip：镜像限流时会回 200 的 HTML 错误页。
+		# zip 头固定是 "PK"，两个字节就能验。
+		if [ "$code" = "200" ] && [ -s "$out" ] && [ "$(head -c 2 "$out" 2>/dev/null)" = "PK" ]; then
+			got="$out"; gh_base_hit "$base"; gh_base_live "$base"
 			echo "已下载: $(stat -c %s "$out" 2>/dev/null) 字节"
 			break
 		fi
-		tried="$tried
+		if [ "$code" = "200" ]; then
+			tried="$tried
+  $url -> 200 但内容不是 zip"
+		else
+			tried="$tried
   $url -> $code"
+		fi
+		case "$code" in 000|"") gh_base_dead "$base" ;; esac
 		rm -f "$out"
 	done
 
