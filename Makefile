@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-mihomo-config
-PKG_VERSION:=0.0.003
+PKG_VERSION:=0.0.004
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=zhurui360
@@ -72,6 +72,15 @@ define Package/$(PKG_NAME)/postinst
 	/etc/init.d/rpcd restart >/dev/null 2>&1
 	rm -f /tmp/luci-indexcache* 2>/dev/null
 	rm -rf /tmp/luci-modulecache 2>/dev/null
+
+	# 让浏览器重新加载前端资源。
+	# LuCI 给每个 view 的 URL 拼的是 ?v=<resource_version>，而这个版本串取自
+	# 主题目录下的 js-version 静态文件（argon 主题就是 /www/luci-static/argon/js-version）。
+	# 覆盖 mihomo_config.js 本身不会改变它，用户装完新版本还会看到旧页面，
+	# 所以这里把各主题的 js-version 一起刷新，强制浏览器重新拉资源。
+	for _jv in /www/luci-static/*/js-version; do
+		[ -f "$$_jv" ] && printf '%s' "$$(date +%s)" > "$$_jv" 2>/dev/null
+	done
 }
 exit 0
 endef

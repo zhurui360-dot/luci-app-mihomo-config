@@ -130,6 +130,10 @@ transition:transform .18s cubic-bezier(.4,0,.2,1)}\
 .mc-table-wrap .th{font-size:12px;font-weight:600;color:var(--mc-dim);white-space:nowrap}\
 .mc-table-wrap .th:last-child,.mc-table-wrap .td:last-child{text-align:right;white-space:nowrap}\
 .mc-table-wrap .td .cbi-button{padding:4px 11px!important;font-size:12px}\
+.mc-table-wrap .mc-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600;vertical-align:middle;margin-left:8px;color:var(--mc-ok);border:1px solid color-mix(in srgb,var(--mc-ok) 38%,transparent);background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
+.mc-table-wrap .mc-badge .mc-dot{width:6px;height:6px;border-radius:50%;background:currentColor;animation:mc-pulse 2.4s ease-out infinite}\
+.mc-table-wrap tr.mc-active td{background:color-mix(in srgb,var(--mc-ok) 7%,transparent)}\
+.mc-table-wrap tr.mc-active .td:first-child{box-shadow:inset 3px 0 0 var(--mc-ok)}\
 .mc-root .cbi-button[disabled]{opacity:.55;filter:grayscale(1);transform:none!important;box-shadow:none!important;cursor:not-allowed}\
 .mc-empty{padding:26px 10px;text-align:center}\
 .mc-empty-title{font-size:13px;font-weight:600;margin-bottom:4px}\
@@ -667,12 +671,21 @@ return view.extend({
 			return callFiles().then(function(r) {
 				/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
 				var files = (r && (r.files || (r.result && r.result.files))) || [];
+				var activeName = (r && (r.active || (r.result && r.result.active))) || '';
 				if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
 				var total = 0;
 
+				/* 使用中的排最前，方便一眼看出当前跑的是哪份 */
+				files.sort(function(a, b) {
+					var aa = (a && a.active) ? 1 : 0, bb = (b && b.active) ? 1 : 0;
+					return bb - aa;
+				});
+
 				files.forEach(function(f) { total += parseInt(f.size || 0, 10); });
 				cfgVal.textContent = files.length + ' 份';
-				cfgSub.textContent = files.length ? ('合计 ' + fmtSize(total)) : '还没有配置';
+				cfgSub.textContent = files.length
+					? ('合计 ' + fmtSize(total) + (activeName ? (' · 使用中：' + activeName) : ''))
+					: '还没有配置';
 				cfgPillText.textContent = files.length + ' 份';
 
 				while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
@@ -690,8 +703,24 @@ return view.extend({
 					return;
 				}
 				files.forEach(function(f) {
-					tbody.appendChild(E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td' }, [ E('strong', {}, f.name) ]),
+					var isActive = !!f.active || (!!activeName && f.name === activeName);
+					var nameKids = [ E('strong', {}, f.name) ];
+					if (isActive)
+						nameKids.push(E('span', { 'class': 'mc-badge' }, [ E('span', { 'class': 'mc-dot' }), '使用中' ]));
+
+					/* 当前生效的那份不给「切换」，避免误点；其余正常 */
+					var swBtn = isActive
+						? E('button', { 'class': 'cbi-button cbi-button-apply', disabled: true, title: '当前正在使用' }, '使用中')
+						: E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
+							return callApply(f.name).then(function(a) {
+								notify(a && a.ok ? 'success' : 'danger',
+									a && a.ok ? ('已切换到 ' + f.name + '，热加载不断流') : ('切换失败：' + ((a && a.msg) || '')));
+								if (a && a.ok) refresh();
+							});
+						}) }, '切换');
+
+					tbody.appendChild(E('tr', { 'class': 'tr' + (isActive ? ' mc-active' : '') }, [
+						E('td', { 'class': 'td' }, nameKids),
 						E('td', { 'class': 'td' }, [ fmtSize(f.size) ]),
 						E('td', { 'class': 'td' }, [ f.mtime || '-' ]),
 						E('td', { 'class': 'td' }, [
@@ -702,12 +731,7 @@ return view.extend({
 								});
 							}) }, '查看/编辑'),
 							' ',
-							E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
-								return callApply(f.name).then(function(a) {
-									notify(a && a.ok ? 'success' : 'danger',
-										a && a.ok ? ('已切换到 ' + f.name + '，热加载不断流') : ('切换失败：' + ((a && a.msg) || '')));
-								});
-							}) }, '切换'),
+							swBtn,
 							' ',
 							E('button', { 'class': 'cbi-button cbi-button-remove', click: ui.createHandlerFn(self, function() {
 								if (!confirm('确定删除 ' + f.name + ' ?')) return Promise.resolve();
@@ -787,9 +811,18 @@ return view.extend({
 		]);
 
 		refresh();
-		/* 版本查询放最后，别拖慢首屏 */
-		doKCheck();
-		doUCheck();
+		/* 版本查询要打 GitHub。mihomo 停止时(=DNS 黑洞)这两个 check 各卡 30s+，
+		   uhttpd 只有 max_requests 3 个 worker，两个请求就把池子占满，
+		   后面「刷新」要读文件列表的请求只能排队 → 浏览器 XHR 超时。
+		   所以只在 mihomo 运行时才自动查；停止时留空让用户手动点「检查最新版」。 */
+		if (st.running)
+			doKCheck();
+		else
+			kLatest.textContent = '内核未运行，点「检查最新版」联网查询';
+		if (st.running)
+			doUCheck();
+		else
+			uLatest.textContent = '内核未运行，点「检查最新版」联网查询';
 
 		/* Lua 兼容模式下 LuCI 会在页面底部塞一个 CBI 页脚（保存并应用/保存/重置），
 		   本视图不是 form.Map，那些按钮无意义，直接摘掉 */

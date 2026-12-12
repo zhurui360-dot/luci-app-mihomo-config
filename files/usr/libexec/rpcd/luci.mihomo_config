@@ -77,8 +77,36 @@ m_files() {
 	# 把目录一起回给前端：列表空的时候页面上直接告诉用户该往哪放文件，
 	# 而不是干巴巴一句「还没有配置文件」
 	json_add_string "dir" "$DIR"
+
+	# 当前生效配置：
+	#   1) 优先读 apply 写下的 .active 标记（含 mihomo PID）；
+	#   2) PID 对不上说明 mihomo 重启过，运行时已回到 config.yaml，
+	#      标记失效 -> 用 config.yaml 的内容 md5 反查是哪一份；
+	#   3) 都对不上就是「没有明确生效的配置」（例如直接用外部文件启动）。
+	local active="" apid="" cur_pid="" f n sz mt cm
+	if [ -f "$DIR/.active" ]; then
+		read -r active apid < "$DIR/.active" 2>/dev/null
+	fi
+	cur_pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
+	if [ -n "$apid" ] && [ "$apid" != "$cur_pid" ]; then
+		active=""
+	fi
+	if [ -z "$active" ] && [ -f /etc/mihomo/config.yaml ]; then
+		cm=$(md5sum /etc/mihomo/config.yaml 2>/dev/null | awk '{print $1}')
+		if [ -n "$cm" ]; then
+			for f in "$DIR"/*; do
+				[ -f "$f" ] || continue
+				n=${f##*/}
+				case "$n" in .*) continue ;; esac
+				if [ "$(md5sum "$f" 2>/dev/null | awk '{print $1}')" = "$cm" ]; then
+					active="$n"; break
+				fi
+			done
+		fi
+	fi
+	json_add_string "active" "$active"
+
 	json_add_array "files"
-	local f n sz mt
 	# 列所有普通文件（不限扩展名）：用户改名成 xxx.conf 也得看得见
 	for f in "$DIR"/*; do
 		[ -f "$f" ] || continue
@@ -91,6 +119,11 @@ m_files() {
 		json_add_string "name" "$n"
 		json_add_string "size" "${sz:-0}"
 		json_add_string "mtime" "${mt:-}"
+		if [ "$n" = "$active" ]; then
+			json_add_boolean "active" 1
+		else
+			json_add_boolean "active" 0
+		fi
 		json_close_object
 	done
 	json_close_array
@@ -235,8 +268,15 @@ m_kernel_info() {
 }
 
 m_kernel_check() {
-	local out
-	out=$("$KERNEL" check 2>&1)
+	local out rc
+	# 断网(DNS 黑洞)时 gh_latest_tag 要逐个镜源试探，8 源×20s×2 轮会跑几分钟。
+	# uhttpd 只有 max_requests 3 个 worker，卡死一个就饿死别的页面请求，
+	# 所以硬超时 25s：超时就让前端显示「查询超时」，别把整个面板拖死。
+	out=$(timeout -k 3 25 "$KERNEL" check 2>&1)
+	rc=$?
+	if [ $rc -eq 124 ]; then
+		out='{"ok":false,"error":"查询超时（网络不可达时请先启动 mihomo）"}'
+	fi
 	json_init
 	json_add_object "result"
 	json_add_string "out" "$out"
@@ -328,8 +368,13 @@ m_ui_info() {
 }
 
 m_ui_check() {
-	local out
-	out=$("$DASH" check 2>&1)
+	local out rc
+	# 同 m_kernel_check：断网时 check 会长时间试探镜源，硬超时避免占死 uhttpd worker
+	out=$(timeout -k 3 25 "$DASH" check 2>&1)
+	rc=$?
+	if [ $rc -eq 124 ]; then
+		out='{"ok":false,"error":"查询超时（网络不可达时请先启动 mihomo）"}'
+	fi
 	json_init
 	json_add_object "result"
 	json_add_string "out" "$out"

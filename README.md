@@ -38,22 +38,22 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 
 ```sh
 # apk 系统
-wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.001/luci-app-mihomo-config-0.0.001-r1.apk
+wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.004/luci-app-mihomo-config-0.0.004-r1.apk
 apk add --allow-untrusted /tmp/a.apk
 
 # opkg 系统
-wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.001/luci-app-mihomo-config_0.0.001-r1_all.ipk
+wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.004/luci-app-mihomo-config_0.0.004-r1_all.ipk
 opkg install /tmp/a.ipk
 ```
 
-Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.001
+Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.004
 
 仓库 `dist/` 下也留了一份同样的文件，可以直接 raw 下载：
 
 | 文件 | 适用 | 安装 |
 |---|---|---|
-| `luci-app-mihomo-config_0.0.001-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
-| `luci-app-mihomo-config-0.0.001-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
+| `luci-app-mihomo-config_0.0.004-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
+| `luci-app-mihomo-config-0.0.004-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
 
 怎么判断自己是哪种：
 
@@ -66,12 +66,12 @@ command -v apk >/dev/null && echo apk || echo opkg
 ```sh
 # opkg
 wget -O /tmp/luci-app-mihomo-config.ipk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.001-r1_all.ipk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.004-r1_all.ipk
 opkg install /tmp/luci-app-mihomo-config.ipk
 
 # apk
 wget -O /tmp/luci-app-mihomo-config.apk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.001-r1.apk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.004-r1.apk
 apk add --allow-untrusted /tmp/luci-app-mihomo-config.apk
 ```
 
@@ -228,6 +228,46 @@ wc -c < /usr/libexec/mihomo      # 1.03 s   ← 流式读完 62 MB
 
 > 排查手法：`ubus call luci.mihomo_config <method> '{}'` 配 `/usr/bin/time -f "%e s"` 逐项量。
 > 别看 `system load`，这类问题全是 IO 等待，load 上看不出来。
+
+## 内核停止时的超时兜底
+
+现象：**mihomo 停止状态下打开插件页，配置文件列表报 `XHR request timed out`，点「刷新」也救不回来。**
+
+根因是三个东西叠在一起，跟「列表读取」本身一点关系都没有：
+
+1. mihomo 停 → `dnsmasq` 的上游 `127.0.0.1#1053` 失效 → **整个 LAN 的 DNS 变砖**（`nslookup github.com` 直接 `can't connect to remote host`）
+2. 页面首屏会自动跑 `kernel_check` / `ui_check` 查 GitHub 最新版，DNS 黑洞下 `gh_latest_tag` 要逐个镜源试探，**各卡 30 秒+**
+3. uhttpd 配置是 **`max_requests '3'`** —— 只有 3 个 worker。两个 check 各占一个 30 秒，池子直接吃满，后面 `files` 请求只能排队，浏览器侧 `XHR timeout`
+
+改了两处，缺一不可：
+
+**前端**（`mihomo_config.js`）—— 首屏只在 `st.running` 为真时才自动联网查版本；停止时留空，显示「内核未运行，点「检查最新版」联网查询」。
+
+```js
+if (st.running) doKCheck();
+else kLatest.textContent = '内核未运行，点「检查最新版」联网查询';
+```
+
+**后端**（`luci.mihomo_config`）—— 两个 check 套硬超时，超时返回友好 JSON 而不是被 rpcd 的 `-t 30` 生硬截断：
+
+```sh
+out=$(timeout -k 3 25 "$KERNEL" check 2>&1)
+[ $? -eq 124 ] && out='{"ok":false,"error":"查询超时（网络不可达时请先启动 mihomo）"}'
+```
+
+实测（iStoreOS 25.12.6，mihomo 停止 + DNS 黑洞）：
+
+| RPC | 修复前 | 修复后 |
+|---|---|---|
+| `files` | 排队超时 | **0 s** |
+| `status` | 正常 | 0 s |
+| `kernel_info` | 正常 | 1 s |
+| `ui_info` | 正常 | 0 s |
+| `kernel_check` | 30 s（被 rpcd 截断，前端报错） | **25 s**（干净返回「查询超时」） |
+| `ui_check` | 30 s（同上） | **25 s**（同上） |
+
+> 只要 `uhttpd` 还是 `max_requests 3`，任何单个 RPC 都不能长阻塞。
+> 改 RPC 时先问自己：这玩意儿在断网时会卡多久？
 
 ## 从源码编译
 

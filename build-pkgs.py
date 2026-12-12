@@ -26,7 +26,7 @@ from adb_writer import write_package
 # ---------------------------------------------------------------- 包元数据
 
 PKG_NAME = "luci-app-mihomo-config"
-PKG_VERSION = "0.0.003"
+PKG_VERSION = "0.0.004"
 PKG_RELEASE = "1"
 PKG_LICENSE = "MIT"
 PKG_MAINTAINER = "zhurui360"
@@ -60,6 +60,14 @@ POSTINST = """#!/bin/sh
 /etc/init.d/rpcd restart >/dev/null 2>&1
 rm -f /tmp/luci-indexcache.* 2>/dev/null
 rm -rf /tmp/luci-modulecache/ 2>/dev/null
+
+# 让浏览器重新加载前端资源。
+# LuCI 给每个 view 的 URL 拼的是 ?v=<resource_version>，而版本串取自主题目录下的
+# js-version 静态文件（argon 主题是 /www/luci-static/argon/js-version）。
+# 只覆盖 mihomo_config.js 不会改变它，用户装完新版本还会看到旧页面。
+for _jv in /www/luci-static/*/js-version; do
+\t[ -f "$_jv" ] && printf '%s' "$(date +%s)" > "$_jv" 2>/dev/null
+done
 exit 0
 """
 
@@ -210,7 +218,10 @@ def build_apk(out_dir, arch):
         depends=PKG_DEPENDS,
         provides=[f"{PKG_NAME}-any"],
         dirs=dirs,
+        # apk 只在首次安装跑 post-install，升级跑的是 post-upgrade。
+        # 两个都要给，否则从旧版升上来时脚本根本不执行。
         scripts={"post-install": POSTINST.encode(),
+                 "post-upgrade": POSTINST.encode(),
                  "pre-deinstall": PRERM.encode()},
     )
     return path

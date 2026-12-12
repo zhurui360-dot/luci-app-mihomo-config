@@ -30,7 +30,7 @@
 
 set -u
 
-VERSION="0.0.001"
+VERSION="0.0.004"
 GH_REPO="${MIHOMO_PLUGIN_REPO:-zhurui360-dot/luci-app-mihomo-config}"
 GH_BRANCH="${MIHOMO_PLUGIN_BRANCH:-main}"
 GH_RAW_BASES="${MIHOMO_PLUGIN_RAW_BASES:-https://raw.githubusercontent.com https://ghfast.top/https://raw.githubusercontent.com https://gh-proxy.com/https://raw.githubusercontent.com}"
