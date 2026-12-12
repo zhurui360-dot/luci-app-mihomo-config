@@ -26,16 +26,18 @@ var callURollback= rpc.declare({ object: 'luci.mihomo_config', method: 'ui_rollb
  * 全部走 LuCI 主题变量（--main-color / --background-color / --text-color …），
  * 深浅色由主题自己切，本文件不写死任何颜色值。
  * 每处 color-mix 都留了一条 rgba 兜底声明，老浏览器丢掉第二条也不至于没背景。
+ *
+ * 版式：状态条 -> 配置文件（主角，永远第一屏）-> 内核 / 面板（宽屏并排）。
+ * 原来的 4 个统计卡已拆进各卡片标题栏和状态条，省下的竖向空间全给配置表。
  */
 var MC_CSS = '\
 .mc-root{\
---mc-r:12px;\
---mc-line:var(--border-color-low,rgba(128,128,128,.22));\
---mc-line2:var(--border-color,rgba(128,128,128,.4));\
+--mc-r:14px;\
+--mc-r-sm:10px;\
+--mc-line:var(--border-color-low,rgba(128,128,128,.2));\
+--mc-line2:var(--border-color,rgba(128,128,128,.38));\
 --mc-panel:var(--background-color,#fff);\
---mc-panel2:rgba(128,128,128,.06);\
---mc-panel2:color-mix(in srgb,var(--mc-text) 5%,var(--mc-panel));\
---mc-text:var(--text-color,#2b2b2b);\
+--mc-text:var(--text-color,#222);\
 --mc-dim:var(--text-color-low,#8a8a8a);\
 --mc-accent:var(--main-color,#4f7cff);\
 --mc-accent2:var(--main-color-high,#3358e0);\
@@ -43,137 +45,216 @@ var MC_CSS = '\
 --mc-err:var(--error-color,#d64545);\
 --mc-warn:var(--warning-color,#d99516);\
 --mc-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;\
-font-size:13px;color:var(--mc-text);}\
+--mc-bg2:rgba(128,128,128,.055);\
+--mc-bg2:color-mix(in srgb,var(--mc-text) 5%,var(--mc-panel));\
+--mc-bg3:rgba(128,128,128,.11);\
+--mc-bg3:color-mix(in srgb,var(--mc-text) 9%,var(--mc-panel));\
+font-size:13px;line-height:1.5;color:var(--mc-text);}\
 .mc-root *{box-sizing:border-box}\
 .mc-root .mc-grow{flex:1 1 auto}\
 .mc-root .mc-mono{font-family:var(--mc-mono);font-size:12px;word-break:break-all}\
+.mc-wrap{display:flex;flex-direction:column;gap:14px}\
 \
-.mc-hero{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:18px 20px;margin-bottom:14px;\
+/* ---------- 顶部状态条 ---------- */\
+.mc-hero{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 18px;\
 border:1px solid var(--mc-line);border-radius:var(--mc-r);background:var(--mc-panel);\
-background:radial-gradient(120% 180% at 0% 0%,color-mix(in srgb,var(--mc-accent) 13%,transparent),transparent 62%),var(--mc-panel);}\
-.mc-logo{flex:0 0 auto;width:46px;height:46px;border-radius:13px;display:flex;align-items:center;justify-content:center;\
-font:700 20px/1 var(--mc-mono);color:#fff;background:linear-gradient(135deg,var(--mc-accent),var(--mc-accent2));\
-box-shadow:0 8px 18px -8px var(--mc-accent);}\
-.mc-hero-title{font-size:19px;font-weight:600;letter-spacing:-.01em;line-height:1.25}\
-.mc-hero-sub{font-size:12px;color:var(--mc-dim);margin-top:3px}\
-.mc-hero-side{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;gap:6px}\
-.mc-hero-meta{font:12px/1.5 var(--mc-mono);color:var(--mc-dim);text-align:right}\
+background:radial-gradient(130% 220% at 0% 0%,color-mix(in srgb,var(--mc-accent) 12%,transparent),transparent 58%),var(--mc-panel);\
+box-shadow:0 1px 2px rgba(0,0,0,.04)}\
+.mc-brand{display:flex;align-items:center;gap:13px;min-width:0}\
+.mc-logo{flex:0 0 auto;width:42px;height:42px;border-radius:12px;display:flex;align-items:center;justify-content:center;\
+font:700 19px/1 var(--mc-mono);color:#fff;background:linear-gradient(135deg,var(--mc-accent),var(--mc-accent2));\
+box-shadow:0 8px 18px -10px var(--mc-accent)}\
+.mc-hero-title{font-size:17px;font-weight:650;letter-spacing:-.01em;line-height:1.2}\
+.mc-hero-sub{font-size:11.5px;color:var(--mc-dim);margin-top:3px;font-family:var(--mc-mono);\
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
+.mc-hero-ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}\
 \
-.mc-pill{display:inline-flex;align-items:center;gap:7px;padding:3px 11px;border-radius:999px;\
-font-size:12px;font-weight:600;line-height:1.7;border:1px solid var(--mc-line);background:var(--mc-panel2);color:var(--mc-dim);}\
-.mc-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:0 0 auto}\
+/* 分段按钮：启动 / 停止 / 重启 合成一组，不再散落成三个独立按钮 */\
+.mc-seg{display:inline-flex;align-items:stretch;border:1px solid var(--mc-line2);border-radius:9px;\
+overflow:hidden;background:var(--mc-bg2)}\
+.mc-root .mc-seg>.cbi-button{border:0!important;border-radius:0!important;background:transparent!important;\
+box-shadow:none!important;padding:6px 13px!important;font-size:12.5px!important;transform:none!important}\
+.mc-root .mc-seg>.cbi-button:not([disabled]):hover{background:var(--mc-bg3)!important;transform:none!important;box-shadow:none!important}\
+.mc-root .mc-seg>.cbi-button+.cbi-button{border-left:1px solid var(--mc-line)!important}\
+\
+/* ---------- 药丸 / 圆点 ---------- */\
+.mc-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;\
+font-size:11.5px;font-weight:650;line-height:1.7;border:1px solid var(--mc-line);\
+background:var(--mc-bg2);color:var(--mc-dim);white-space:nowrap;flex:0 0 auto}\
+.mc-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:0 0 auto}\
 .mc-pill-ok{color:var(--mc-ok);border-color:color-mix(in srgb,var(--mc-ok) 35%,transparent);background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
 .mc-pill-err{color:var(--mc-err);border-color:color-mix(in srgb,var(--mc-err) 35%,transparent);background:color-mix(in srgb,var(--mc-err) 10%,transparent)}\
 .mc-pill-warn{color:var(--mc-warn);border-color:color-mix(in srgb,var(--mc-warn) 35%,transparent);background:color-mix(in srgb,var(--mc-warn) 10%,transparent)}\
 .mc-pill-info{color:var(--mc-accent);border-color:color-mix(in srgb,var(--mc-accent) 35%,transparent);background:color-mix(in srgb,var(--mc-accent) 10%,transparent)}\
 .mc-pill-ok .mc-dot{animation:mc-pulse 2.4s ease-out infinite}\
 @keyframes mc-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--mc-ok) 55%,transparent)}\
-70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}\
+70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}\
 @media (prefers-reduced-motion:reduce){.mc-pill-ok .mc-dot{animation:none}}\
 \
-.mc-stats{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}\
-.mc-stat{position:relative;overflow:hidden;padding:13px 16px;border:1px solid var(--mc-line);\
-border-radius:var(--mc-r);background:var(--mc-panel)}\
-.mc-stat::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--mc-accent)}\
-.mc-stat[data-tone=ok]::before{background:var(--mc-ok)}\
-.mc-stat[data-tone=err]::before{background:var(--mc-err)}\
-.mc-stat[data-tone=warn]::before{background:var(--mc-warn)}\
-.mc-stat-label{font-size:11px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:var(--mc-dim)}\
-.mc-stat-value{font:600 19px/1.35 var(--mc-mono);margin-top:5px;word-break:break-all}\
-.mc-stat-sub{font-size:12px;color:var(--mc-dim);margin-top:2px}\
-@media (max-width:900px){.mc-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}\
-@media (max-width:420px){.mc-stats{grid-template-columns:1fr}}\
-\
+/* ---------- 卡片 ---------- */\
 .mc-card{border:1px solid var(--mc-line);border-radius:var(--mc-r);background:var(--mc-panel);\
-margin-bottom:14px;overflow:hidden}\
-.mc-card-head{display:flex;align-items:center;gap:10px;padding:12px 18px;\
-border-bottom:1px solid var(--mc-line);background:var(--mc-panel2)}\
-.mc-card-title{font-size:14px;font-weight:600}\
-.mc-card-body{padding:16px 18px}\
+overflow:hidden;box-shadow:0 1px 2px rgba(0,0,0,.03)}\
+.mc-card-head{display:flex;align-items:center;gap:10px;padding:11px 16px;\
+border-bottom:1px solid var(--mc-line);background:var(--mc-bg2)}\
+.mc-card-title{font-size:13.5px;font-weight:650;letter-spacing:.01em}\
+.mc-card-body{padding:16px}\
+.mc-dual{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));align-items:start}\
 \
-.mc-meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:var(--mc-dim)}\
+/* ---------- 配置文件：当前生效条 ---------- */\
+.mc-ab{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:10px 14px;margin-bottom:13px;\
+border-radius:var(--mc-r-sm);border:1px solid color-mix(in srgb,var(--mc-ok) 32%,transparent);\
+background:color-mix(in srgb,var(--mc-ok) 8%,transparent)}\
+.mc-ab.is-idle{border-color:var(--mc-line);background:var(--mc-bg2)}\
+.mc-ab-key{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;\
+color:var(--mc-ok);white-space:nowrap}\
+.mc-ab.is-idle .mc-ab-key{color:var(--mc-dim)}\
+.mc-ab-name{font:600 12.5px/1.4 var(--mc-mono);word-break:break-all;min-width:0}\
+.mc-ab-origin{font:11px/1.4 var(--mc-mono);color:var(--mc-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
+.mc-ab-meta{font-size:11.5px;color:var(--mc-dim);margin-left:auto;white-space:nowrap;font-family:var(--mc-mono)}\
+\
+/* ---------- 配置文件：拖拽上传区 ---------- */\
+.mc-drop{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 13px;\
+border:1.5px dashed var(--mc-line2);border-radius:var(--mc-r-sm);background:var(--mc-bg2);\
+transition:border-color .15s ease,background-color .15s ease}\
+.mc-drop.is-over{border-color:var(--mc-accent);background:color-mix(in srgb,var(--mc-accent) 9%,transparent)}\
+.mc-drop-main{display:flex;align-items:center;gap:11px;cursor:pointer;min-width:0;flex:1 1 220px}\
+.mc-drop-ico{flex:0 0 auto;width:31px;height:31px;border-radius:9px;display:flex;align-items:center;justify-content:center;\
+font-size:15px;color:var(--mc-accent);background:color-mix(in srgb,var(--mc-accent) 12%,transparent)}\
+.mc-drop-title{font-size:12.5px;font-weight:600}\
+.mc-drop-hint{font-size:11px;color:var(--mc-dim);margin-top:2px;word-break:break-all;font-family:var(--mc-mono)}\
+.mc-drop-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}\
+\
+/* ---------- 配置文件：列表 ---------- */\
+.mc-table-wrap{margin-top:13px;border:1px solid var(--mc-line);border-radius:var(--mc-r-sm);overflow:hidden}\
+.mc-table{width:100%;border-collapse:collapse;margin:0;background:transparent}\
+.mc-table th{font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--mc-dim);\
+text-align:left;padding:9px 14px!important;background:var(--mc-bg2);border-bottom:1px solid var(--mc-line)!important;white-space:nowrap}\
+.mc-table td{padding:10px 14px!important;border-bottom:1px solid var(--mc-line)!important;\
+vertical-align:middle!important;text-align:left}\
+.mc-table tbody tr:last-child td{border-bottom:0}\
+.mc-table tbody tr{transition:background-color .12s ease}\
+.mc-table tbody tr:hover{background:var(--mc-bg2)}\
+.mc-table tr.mc-active{background:color-mix(in srgb,var(--mc-ok) 6%,transparent)}\
+.mc-table tr.mc-active:hover{background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
+.mc-table tr.mc-active td:first-child{box-shadow:inset 3px 0 0 var(--mc-ok)}\
+.mc-table .mc-col-size,.mc-table .mc-col-time{white-space:nowrap;font-family:var(--mc-mono);font-size:11.5px;color:var(--mc-dim)}\
+.mc-table .mc-col-act{text-align:right;white-space:nowrap}\
+.mc-name{display:flex;align-items:center;gap:8px;min-width:0}\
+.mc-name strong{font-family:var(--mc-mono);font-size:12.5px;font-weight:600;\
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:26em}\
+.mc-file-sub{display:none;font:11px/1.4 var(--mc-mono);color:var(--mc-dim);margin-top:3px}\
+.mc-origin{display:block;margin-top:2px;font:11px/1.4 var(--mc-mono);color:var(--mc-dim);\
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
+.mc-badge{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border-radius:999px;\
+font-size:10.5px;font-weight:700;vertical-align:middle;white-space:nowrap;flex:0 0 auto;\
+color:var(--mc-ok);border:1px solid color-mix(in srgb,var(--mc-ok) 38%,transparent);\
+background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
+.mc-badge .mc-dot{animation:mc-pulse 2.4s ease-out infinite}\
+.mc-actions{display:flex;gap:6px;justify-content:flex-end;align-items:center;flex-wrap:nowrap}\
+.mc-root .mc-actions .cbi-button{margin:0!important;padding:4px 11px!important;font-size:12px!important;border-radius:7px!important}\
+.mc-empty{padding:24px 10px;text-align:center}\
+.mc-empty-title{font-size:12.5px;font-weight:650;margin-bottom:4px}\
+.mc-empty-sub{font-size:11.5px;color:var(--mc-dim);font-family:var(--mc-mono);word-break:break-all}\
+\
+/* ---------- 编辑器 ---------- */\
+.mc-editor{display:none;margin-top:13px;border:1px solid var(--mc-line2);border-radius:var(--mc-r-sm);\
+overflow:hidden;background:var(--mc-panel)}\
+.mc-editor.is-open{display:block}\
+.mc-ed-head{display:flex;align-items:center;gap:10px;padding:9px 13px;border-bottom:1px solid var(--mc-line);background:var(--mc-bg2)}\
+.mc-ed-title{font:600 12.5px/1.4 var(--mc-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
+.mc-ed-title.is-dirty::after{content:" ●";color:var(--mc-warn)}\
+.mc-ed-count{font:11.5px/1.4 var(--mc-mono);color:var(--mc-dim);white-space:nowrap}\
+.mc-code-box{display:flex;height:432px;background:var(--mc-panel)}\
+.mc-gutter{flex:0 0 auto;min-width:3.4em;padding:12px 8px 12px 12px;overflow:hidden;text-align:right;\
+font:12px/20px var(--mc-mono);color:var(--mc-dim);user-select:none;white-space:pre;\
+background:var(--mc-bg2);border-right:1px solid var(--mc-line)}\
+.mc-code{flex:1 1 auto;min-width:0;height:100%;padding:12px 14px;border:0;outline:none;resize:none;\
+background:transparent;color:var(--mc-text);font:12px/20px var(--mc-mono);white-space:pre;\
+overflow:auto;tab-size:2}\
+.mc-code:focus{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--mc-accent) 32%,transparent)}\
+.mc-ed-foot{display:flex;align-items:center;gap:8px;padding:9px 13px;border-top:1px solid var(--mc-line);\
+background:var(--mc-bg2);flex-wrap:wrap}\
+.mc-ed-hint{font-size:11px;color:var(--mc-dim)}\
+\
+/* ---------- 内核 / 面板 ---------- */\
+.mc-meta{display:flex;flex-wrap:wrap;gap:5px 16px;font-size:11.5px;color:var(--mc-dim)}\
 .mc-meta b{color:var(--mc-text);font-weight:600;font-family:var(--mc-mono)}\
-.mc-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:13px}\
-.mc-note{margin-top:11px;font-size:12px;line-height:1.65;color:var(--mc-dim)}\
-.mc-divider{height:1px;background:var(--mc-line);margin:15px 0}\
-.mc-log{display:none;margin:12px 0 0;padding:10px 13px;border-radius:9px;max-height:220px;\
-overflow:auto;border:1px solid var(--mc-line);background:rgba(128,128,128,.07);\
-background:color-mix(in srgb,var(--mc-text) 6%,var(--mc-panel));\
-font:12px/1.6 var(--mc-mono);white-space:pre-wrap;word-break:break-all}\
+.mc-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}\
+.mc-note{margin-top:10px;font-size:11px;line-height:1.65;color:var(--mc-dim)}\
+.mc-log{display:none;margin:12px 0 0;padding:10px 12px;border-radius:9px;max-height:200px;overflow:auto;\
+border:1px solid var(--mc-line);background:var(--mc-bg2);font:11.5px/1.6 var(--mc-mono);\
+white-space:pre-wrap;word-break:break-all}\
 .mc-field{display:flex;flex-wrap:wrap;gap:8px;align-items:center}\
 \
-.mc-root .cbi-button{border-radius:8px!important;padding:6px 15px!important;font-size:13px;font-weight:500;\
+/* ---------- 主题控件微调 ---------- */\
+.mc-root .cbi-button{border-radius:8px!important;padding:6px 14px!important;font-size:12.5px;font-weight:500;\
 transition:transform .12s ease,box-shadow .12s ease,filter .12s ease}\
+/* 中性按钮默认是灰底灰字，深色主题下几乎看不出可点。改成描边幽灵按钮。 */\
+.mc-root .cbi-button-neutral{background:var(--mc-panel)!important;color:var(--mc-text)!important;\
+border:1px solid var(--mc-line2)!important;box-shadow:none!important}\
+.mc-root .cbi-button-neutral:not([disabled]):hover{background:var(--mc-bg3)!important;\
+border-color:var(--mc-accent)!important;color:var(--mc-accent)!important}\
+/* 内核上传：藏掉原生 file 控件，用 label 当按钮，省得出现「Choose File / No file chosen」 */\
+.mc-file-btn{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:8px;\
+border:1px solid var(--mc-line2);background:var(--mc-panel);color:var(--mc-text);\
+font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;\
+transition:border-color .15s ease,color .15s ease,background-color .15s ease}\
+.mc-file-btn:hover{border-color:var(--mc-accent);color:var(--mc-accent);background:var(--mc-bg2)}\
+.mc-file-btn input{display:none}\
+.mc-file-name{font:11.5px/1.4 var(--mc-mono);color:var(--mc-dim);max-width:16em;\
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
 .mc-root .cbi-button:not([disabled]):hover{transform:translateY(-1px);box-shadow:0 5px 14px -8px rgba(0,0,0,.5)}\
 .mc-root .cbi-button:focus-visible{outline:2px solid var(--mc-accent);outline-offset:2px}\
 .mc-root .cbi-input-select,.mc-root .mc-input{border-radius:8px;border:1px solid var(--mc-line2);\
-background:var(--mc-panel);color:var(--mc-text);padding:6px 11px;font-size:13px;\
+background:var(--mc-panel);color:var(--mc-text);padding:6px 11px;font-size:12.5px;\
 transition:border-color .15s ease,box-shadow .15s ease}\
 .mc-root .cbi-input-select:focus,.mc-root .mc-input:focus{outline:none;border-color:var(--mc-accent);\
 box-shadow:0 0 0 3px color-mix(in srgb,var(--mc-accent) 18%,transparent)}\
 .mc-root input[type=file]{font-size:12px;color:var(--mc-dim);max-width:100%}\
 .mc-root input[type=file]::file-selector-button{margin-right:9px;padding:6px 13px;border-radius:8px;\
-cursor:pointer;border:1px solid var(--mc-line2);background:var(--mc-panel2);color:var(--mc-text);\
+cursor:pointer;border:1px solid var(--mc-line2);background:var(--mc-bg2);color:var(--mc-text);\
 font-size:12px;transition:background-color .15s ease}\
-.mc-root input[type=file]::file-selector-button:hover{background:var(--mc-line)}\
-\
-.mc-switch{position:relative;display:inline-flex;align-items:center;gap:9px;cursor:pointer;\
-user-select:none;font-size:13px}\
+.mc-root input[type=file]::file-selector-button:hover{background:var(--mc-bg3)}\
+.mc-switch{position:relative;display:inline-flex;align-items:center;gap:8px;cursor:pointer;\
+user-select:none;font-size:12.5px;white-space:nowrap}\
 .mc-switch input{position:absolute;width:0;height:0;opacity:0}\
-.mc-switch-track{position:relative;flex:0 0 auto;width:40px;height:22px;border-radius:999px;\
+.mc-switch-track{position:relative;flex:0 0 auto;width:36px;height:20px;border-radius:999px;\
 background:var(--mc-line2);transition:background-color .18s ease}\
-.mc-switch-track::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;\
+.mc-switch-track::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;\
 border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);\
 transition:transform .18s cubic-bezier(.4,0,.2,1)}\
 .mc-switch input:checked+.mc-switch-track{background:var(--mc-ok)}\
-.mc-switch input:checked+.mc-switch-track::after{transform:translateX(18px)}\
+.mc-switch input:checked+.mc-switch-track::after{transform:translateX(16px)}\
 .mc-switch input:focus-visible+.mc-switch-track{outline:2px solid var(--mc-accent);outline-offset:2px}\
+.mc-root .cbi-button[disabled]{opacity:.55;filter:grayscale(1);transform:none!important;\
+box-shadow:none!important;cursor:not-allowed}\
 \
-.mc-table-wrap{margin-top:14px;border:1px solid var(--mc-line);border-radius:10px;overflow-x:auto;-webkit-overflow-scrolling:touch}\
-.mc-table-wrap table.table{margin:0;border:0;width:100%;table-layout:auto}\
-.mc-table-wrap .th,.mc-table-wrap .td{text-align:left;vertical-align:middle;padding:10px 12px}\
-.mc-table-wrap .th{font-size:12px;font-weight:600;color:var(--mc-dim);white-space:nowrap}\
-/* 文件名列：不允许被挤成竖排。min-width 撑住，超长用省略号，完整名放 title。 */\
-.mc-table-wrap .td:first-child,.mc-table-wrap .th:first-child{min-width:9em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\
-.mc-table-wrap .td:first-child strong{display:inline-block;max-width:14em;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}\
-/* 大小 / 时间列也不换行，否则 457px 宽度下会逐字断行 */\
-.mc-table-wrap .td:nth-child(2),.mc-table-wrap .th:nth-child(2),\
-.mc-table-wrap .td:nth-child(3),.mc-table-wrap .th:nth-child(3){white-space:nowrap}\
-.mc-table-wrap .th:last-child,.mc-table-wrap .td:last-child{text-align:right;white-space:nowrap}\
-/* 窄屏（手机）收起「修改时间」列，把空间让给文件名和操作按钮 */\
-@media (max-width:560px){.mc-table-wrap .td:nth-child(3),.mc-table-wrap .th:nth-child(3){display:none}}\
-.mc-table-wrap .td .cbi-button{padding:4px 11px!important;font-size:12px}\
-/* 操作按钮组：宽屏一行右对齐；窄屏给操作列固定宽度，按钮两列网格，否则 td 被挤到 60px，flex 每按钮各占一行 */\
-.mc-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;align-items:center}\
-.mc-actions .cbi-button{margin:0!important}\
-@media (max-width:560px){\
-.mc-table-wrap .th:last-child,.mc-table-wrap .td:last-child{width:9.5em}\
-.mc-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;justify-items:stretch}\
-.mc-actions .cbi-button{width:100%;text-align:center;padding:5px 4px!important;font-size:11px!important}\
-/* 3 个按钮：前两个占一行，删除跨两列铺满第二行 */\
-.mc-actions .cbi-button-remove{grid-column:1 / -1}\
-.mc-table-wrap .td:first-child strong{max-width:7em}\
-}\
-.mc-table-wrap .mc-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600;vertical-align:middle;margin-left:8px;white-space:nowrap;flex:0 0 auto;color:var(--mc-ok);border:1px solid color-mix(in srgb,var(--mc-ok) 38%,transparent);background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
-.mc-table-wrap .mc-badge .mc-dot{width:6px;height:6px;border-radius:50%;background:currentColor;animation:mc-pulse 2.4s ease-out infinite}\
-.mc-table-wrap tr.mc-active td{background:color-mix(in srgb,var(--mc-ok) 7%,transparent)}\
-.mc-table-wrap tr.mc-active .td:first-child{box-shadow:inset 3px 0 0 var(--mc-ok)}\
-.mc-table-wrap .mc-origin{display:block;margin-top:3px;font-size:11px;color:var(--mc-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
-.mc-root .cbi-button[disabled]{opacity:.55;filter:grayscale(1);transform:none!important;box-shadow:none!important;cursor:not-allowed}\
-.mc-empty{padding:26px 10px;text-align:center}\
-.mc-empty-title{font-size:13px;font-weight:600;margin-bottom:4px}\
-.mc-empty-sub{font-size:12px;color:var(--mc-dim)}\
-\
-.mc-editor{display:none;margin-top:16px;padding-top:16px;border-top:1px solid var(--mc-line)}\
-.mc-editor-title{margin:0 0 10px;font-size:13px;font-weight:600;font-family:var(--mc-mono)}\
-.mc-code{width:100%;height:440px;padding:12px 14px;border-radius:10px;border:1px solid var(--mc-line2);\
-background:rgba(128,128,128,.05);background:color-mix(in srgb,var(--mc-text) 4%,var(--mc-panel));\
-color:var(--mc-text);font:12px/1.6 var(--mc-mono);white-space:pre;tab-size:2;resize:vertical}\
-.mc-code:focus{outline:none;border-color:var(--mc-accent);\
-box-shadow:0 0 0 3px color-mix(in srgb,var(--mc-accent) 18%,transparent)}\
-\
-@media (max-width:640px){.mc-hero-side{margin-left:0;align-items:flex-start;width:100%}\
-.mc-hero-meta{text-align:left}.mc-card-body{padding:14px}}';
+/* ---------- 窄屏 ---------- */\
+@media (max-width:900px){.mc-dual{grid-template-columns:1fr}}\
+@media (max-width:640px){\
+.mc-hero{padding:12px 14px}\
+.mc-hero-ctl{margin-left:0;width:100%}\
+.mc-card-body{padding:13px}\
+.mc-table-wrap{border:0;border-radius:0}\
+.mc-table,.mc-table tbody{display:block}\
+.mc-table thead{display:none}\
+.mc-table tbody tr{display:block;padding:11px 12px;border-bottom:1px solid var(--mc-line);border-radius:0}\
+.mc-table tbody tr:last-child{border-bottom:0}\
+.mc-table td{display:block!important;padding:0!important;border:0!important}\
+.mc-table .mc-col-size,.mc-table .mc-col-time{display:none!important}\
+.mc-table .mc-col-act{text-align:left}\
+.mc-file-sub{display:block}\
+.mc-table tr.mc-active{box-shadow:inset 3px 0 0 var(--mc-ok)}\
+.mc-table tr.mc-active td:first-child{box-shadow:none}\
+.mc-name strong{max-width:100%}\
+.mc-actions{justify-content:flex-start;margin-top:9px;gap:7px}\
+.mc-root .mc-actions .cbi-button{flex:1 1 0;text-align:center;padding:6px 4px!important;font-size:11.5px!important}\
+.mc-code-box{height:340px}\
+.mc-gutter{min-width:2.8em;padding:12px 6px 12px 9px}\
+.mc-ab-meta{margin-left:0;width:100%}\
+.mc-drop-actions{width:100%;margin-left:0}\
+.mc-drop-actions .mc-input{flex:1 1 100%}\
+}';
 
 function parseJson(txt) {
 	try { return JSON.parse(txt); } catch (e) { return null; }
@@ -253,8 +334,10 @@ return view.extend({
 		var uInstalled = (uInfo.installed == 1);
 		var kv = shortVer(kInfo.version);
 		var uv = uInfo.version || '';
+		var running = !!st.running;
 
-		/* ---------------- 小组件 ---------------- */
+		/* ---------------- 通用小组件 ---------------- */
+
 		function pill(text, tone) {
 			return E('span', { 'class': 'mc-pill mc-pill-' + (tone || 'idle') }, [
 				E('span', { 'class': 'mc-dot' }),
@@ -273,60 +356,24 @@ return view.extend({
 			]);
 		}
 
-		function stat(label, valueEl, subEl, tone) {
-			return E('div', { 'class': 'mc-stat', 'data-tone': tone || 'accent' }, [
-				E('div', { 'class': 'mc-stat-label' }, label),
-				valueEl,
-				subEl
-			]);
-		}
-
 		function metaItem(k, v) {
 			return E('span', {}, [ k, E('b', {}, v || '—') ]);
 		}
 
-		/* ---------------- Hero ---------------- */
-		var hero = E('div', { 'class': 'mc-hero' }, [
-			E('div', { 'class': 'mc-logo' }, 'M'),
-			E('div', { 'class': 'mc-hero-main' }, [
-				E('div', { 'class': 'mc-hero-title' }, 'mihomo'),
-				E('div', { 'class': 'mc-hero-sub' }, '代理内核 · Web 面板 · 配置管理')
-			]),
-			E('div', { 'class': 'mc-hero-side' }, [
-				pill(st.running ? '运行中' : '已停止', st.running ? 'ok' : 'err'),
-				E('div', { 'class': 'mc-hero-meta' },
-					st.running
-						? ('PID ' + (st.pid || '-') + (st.version ? ' · ' + shortVer(st.version) : ''))
-						: 'mihomo 未运行')
-			])
-		]);
+		function busy(btn, label, work) {
+			var old = btn.textContent;
+			btn.disabled = true;
+			btn.textContent = label;
+			return work().then(function(v) { btn.disabled = false; btn.textContent = old; return v; },
+				function(e) { btn.disabled = false; btn.textContent = old; throw e; });
+		}
 
-		/* ---------------- 概览卡 ---------------- */
-		var cfgVal = E('div', { 'class': 'mc-stat-value' }, '—');
-		var cfgSub = E('div', { 'class': 'mc-stat-sub' }, '统计中');
+		/* 长文本塞通知里：等宽 + 限高滚动，别把通知撑成一堵墙 */
+		function richMsg(txt) {
+			return E('div', { style: 'font-size:12px;font-family:monospace;white-space:pre-wrap;max-height:260px;overflow:auto' }, txt || '');
+		}
 
-		var stats = E('div', { 'class': 'mc-stats' }, [
-			stat('内核',
-				E('div', { 'class': 'mc-stat-value' }, kv || '未检测'),
-				E('div', { 'class': 'mc-stat-sub' },
-					kv ? ((kInfo.machine || kInfo.arch || '?') + ' · ' + fmtSize(kInfo.size || 0))
-						: '没有可执行内核'),
-				kv ? 'ok' : 'err'),
-			stat('面板',
-				E('div', { 'class': 'mc-stat-value' }, uv || '未安装'),
-				E('div', { 'class': 'mc-stat-sub' },
-					uInstalled
-						? ((uInfo.files || 0) + ' 文件 · ' + fmtSize(parseInt(uInfo.size_kb || 0, 10) * 1024))
-						: (uInfo.dir || '—')),
-				uInstalled ? 'ok' : 'warn'),
-			stat('配置文件', cfgVal, cfgSub, 'accent'),
-			stat('开机自启',
-				E('div', { 'class': 'mc-stat-value' }, st.autostart ? '已启用' : '已禁用'),
-				E('div', { 'class': 'mc-stat-sub' }, st.autostart ? '随系统启动' : '需手动启动'),
-				st.autostart ? 'ok' : 'warn')
-		]);
-
-		/* ---------------- 服务 ---------------- */
+		/* ---------------- 服务动作 ---------------- */
 		var autoChk = E('input', {
 			type: 'checkbox',
 			click: ui.createHandlerFn(self, function() {
@@ -350,41 +397,432 @@ return view.extend({
 			});
 		}
 
-		var svcCard = card('服务',
-			pill(st.running ? '运行中' : '已停止', st.running ? 'ok' : 'err'), [
-			E('div', { 'class': 'mc-meta' }, [
-				metaItem('进程 ', st.pid),
-				metaItem('版本 ', shortVer(st.version)),
-				metaItem('状态 ', st.running ? 'active' : 'inactive')
+		/* ---------------- 顶部状态条 ----------------
+		 * 原来的「服务」卡片整块搬到这里：状态 + 启停 + 自启，一行看完。
+		 * 省下来的首屏空间全部让给下面的配置文件。 */
+		var hero = E('div', { 'class': 'mc-hero' }, [
+			E('div', { 'class': 'mc-brand' }, [
+				E('div', { 'class': 'mc-logo' }, 'M'),
+				E('div', { style: 'min-width:0' }, [
+					E('div', { 'class': 'mc-hero-title' }, 'mihomo'),
+					E('div', { 'class': 'mc-hero-sub', title: st.version || '' },
+						running
+							? ('PID ' + (st.pid || '-') + ' · ' + (shortVer(st.version) || '版本未知'))
+							: '内核未运行 · 配置与内核仍可管理')
+				])
 			]),
-			E('div', { 'class': 'mc-tools' }, [
-				E('button', {
-					'class': 'cbi-button cbi-button-action',
-					disabled: st.running ? true : null,
-					click: ui.createHandlerFn(self, function() {
-						return st.running ? notify('info', 'mihomo 已在运行') : doSvc('start');
-					})
-				}, '启动'),
-				E('button', {
-					'class': 'cbi-button cbi-button-neutral',
-					disabled: st.running ? null : true,
-					click: ui.createHandlerFn(self, function() {
-						return st.running ? doSvc('stop') : notify('info', 'mihomo 未运行');
-					})
-				}, '停止'),
-				E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
-					return doSvc('restart');
-				}) }, '重启')
-			]),
-			E('div', { 'class': 'mc-divider' }),
-			E('label', { 'class': 'mc-switch' }, [
-				autoChk,
-				E('span', { 'class': 'mc-switch-track' }),
-				E('span', {}, '开机自启')
+			E('div', { 'class': 'mc-hero-ctl' }, [
+				pill(running ? '运行中' : '已停止', running ? 'ok' : 'err'),
+				E('div', { 'class': 'mc-seg' }, [
+					E('button', {
+						'class': 'cbi-button cbi-button-action',
+						disabled: running ? true : null,
+						click: ui.createHandlerFn(self, function() {
+							return running ? notify('info', 'mihomo 已在运行') : doSvc('start');
+						})
+					}, '启动'),
+					E('button', {
+						'class': 'cbi-button cbi-button-neutral',
+						disabled: running ? null : true,
+						click: ui.createHandlerFn(self, function() {
+							return running ? doSvc('stop') : notify('info', 'mihomo 未运行');
+						})
+					}, '停止'),
+					E('button', {
+						'class': 'cbi-button cbi-button-apply',
+						click: ui.createHandlerFn(self, function() { return doSvc('restart'); })
+					}, '重启')
+				]),
+				E('label', { 'class': 'mc-switch' }, [
+					autoChk,
+					E('span', { 'class': 'mc-switch-track' }),
+					E('span', {}, '开机自启')
+				])
 			])
 		]);
 
-		/* ---------------- 内核 ---------------- */
+		/* ================================================================
+		 * 配置文件 —— 页面主角，紧跟状态条
+		 * ================================================================ */
+
+		var tbody = E('tbody', {});
+		var cfgCount = E('span', {}, '0 份');
+		var cfgDirNote = E('div', { 'class': 'mc-note' },
+			'配置目录：' + (st.dir || '/etc/mihomo/profiles'));
+
+		/* 当前生效条：一眼看出内核现在跑的是哪份文件。
+		 * 重启后 mihomo 只认 config.yaml，真正生效的文件名会丢；
+		 * rpcd 用内容 md5 反查出「来源」，这里用 ≡ 标出来。 */
+		var abBar = E('div', { 'class': 'mc-ab' });
+
+		function renderActiveBar(activeName, activeOrigin, files) {
+			while (abBar.firstChild) abBar.removeChild(abBar.firstChild);
+			var f = null;
+			for (var i = 0; i < files.length; i++)
+				if (files[i] && files[i].name === activeName) { f = files[i]; break; }
+
+			if (!activeName) {
+				abBar.className = 'mc-ab is-idle';
+				abBar.appendChild(E('span', { 'class': 'mc-ab-key' }, '未生效'));
+				abBar.appendChild(E('span', { 'class': 'mc-ab-name' },
+					running ? '未识别到当前配置来源' : 'mihomo 已停止'));
+				abBar.appendChild(E('div', { 'class': 'mc-grow' }));
+				abBar.appendChild(E('span', { 'class': 'mc-ab-meta' },
+					files.length ? '点列表里的「切换」启用一份' : '先上传一份配置'));
+				return;
+			}
+
+			abBar.className = 'mc-ab';
+			abBar.appendChild(E('span', { 'class': 'mc-ab-key' }, '当前生效'));
+			abBar.appendChild(E('span', { 'class': 'mc-ab-name' }, activeName));
+			if (activeOrigin && activeOrigin !== activeName)
+				abBar.appendChild(E('span', { 'class': 'mc-ab-origin',
+					title: '内容与 ' + activeOrigin + ' 完全相同，切换时被拷贝成 ' + activeName }, '≡ ' + activeOrigin));
+			abBar.appendChild(E('div', { 'class': 'mc-grow' }));
+			abBar.appendChild(E('span', { 'class': 'mc-ab-meta' },
+				(f ? fmtSize(f.size) + ' · ' : '') + (running ? '已热加载，不断流' : '内核未运行')));
+		}
+
+		/* ---------------- 上传区 ---------------- */
+		var upFile = E('input', { type: 'file', accept: '.yaml,.yml', style: 'display:none' });
+		/* 拖拽进来的文件塞不进 input.files，单独存一份 */
+		var pendingFile = null;
+		var upName = E('input', { 'class': 'mc-input', style: 'flex:1 1 150px;min-width:120px',
+			placeholder: '保存为（留空用原文件名）' });
+		var upHint = E('div', { 'class': 'mc-drop-hint' }, '未选择文件 · 支持 .yaml / .yml');
+
+		function currentFile() {
+			return pendingFile || (upFile.files && upFile.files[0]) || null;
+		}
+
+		function setPending(f) {
+			pendingFile = f || null;
+			if (f) {
+				upHint.textContent = '已选择：' + f.name + '（' + fmtSize(f.size) + '）';
+				if (!upName.value) upName.value = f.name;
+			}
+			else {
+				upHint.textContent = '未选择文件 · 支持 .yaml / .yml';
+			}
+		}
+
+		var upBtn = E('button', { 'class': 'cbi-button cbi-button-action',
+			click: ui.createHandlerFn(self, doUpload) }, '上传');
+
+		var dropMain = E('div', { 'class': 'mc-drop-main' }, [
+			E('div', { 'class': 'mc-drop-ico' }, '⇪'),
+			E('div', { style: 'min-width:0' }, [
+				E('div', { 'class': 'mc-drop-title' }, '拖拽 .yaml 到这里，或点此选择'),
+				upHint
+			])
+		]);
+		dropMain.addEventListener('click', function() { upFile.click(); });
+
+		var dropzone = E('div', { 'class': 'mc-drop' }, [
+			upFile,
+			dropMain,
+			E('div', { 'class': 'mc-drop-actions' }, [
+				upName,
+				upBtn,
+				E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
+					return busy(this, '刷新中...', function() { return refresh(); });
+				}) }, '刷新')
+			])
+		]);
+
+		upFile.addEventListener('change', function() {
+			pendingFile = null;
+			setPending(upFile.files && upFile.files[0]);
+		});
+
+		dropzone.addEventListener('dragover', function(ev) {
+			ev.preventDefault();
+			dropzone.classList.add('is-over');
+		});
+		dropzone.addEventListener('dragleave', function() { dropzone.classList.remove('is-over'); });
+		dropzone.addEventListener('drop', function(ev) {
+			ev.preventDefault();
+			dropzone.classList.remove('is-over');
+			var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+			if (!f) return;
+			if (!/\.ya?ml$/i.test(f.name)) { notify('warning', '只支持 .yaml / .yml 文件'); return; }
+			setPending(f);
+		});
+
+		function doUpload() {
+			var file = currentFile();
+			if (!file) { notify('warning', '先选一个 .yaml 文件'); return Promise.resolve(); }
+			var name = (upName.value || file.name || 'config.yaml').trim();
+			/* 允许中文名，只把路径分隔符换掉，免得从别处粘了完整路径 */
+			name = name.replace(/^.*[\/\\]/, '').replace(/[\/\\]/g, '_').trim();
+			if (!name) name = 'config.yaml';
+			if (!/\.ya?ml$/i.test(name)) name += '.yaml';
+			return file.text().then(function(txt) {
+				if (!/^\s*(proxies|proxy-providers|proxy-groups):/m.test(txt)) {
+					notify('danger', '不是合法 clash 配置（缺 proxies / proxy-providers / proxy-groups 段）');
+					return;
+				}
+				return callWrite(name, txt).then(function(r) {
+					if (!r || r.error) { notify('danger', '上传失败：' + ((r && r.error) || '')); return; }
+					notify('success', r.msg || ('已上传 ' + name));
+					upName.value = '';
+					upFile.value = '';
+					setPending(null);
+					refresh();
+				});
+			});
+		}
+
+		/* ---------------- 列表 ---------------- */
+
+		/* RPC 失败时别再假装「还没有配置文件」——那会让用户以为文件丢了。
+		   明确报错 + 目录路径 + 刷新按钮，一眼能判断是空目录还是接口挂了。 */
+		function listError(msg) {
+			while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+			tbody.appendChild(E('tr', {}, [
+				E('td', { colspan: 4 }, [
+					E('div', { 'class': 'mc-empty' }, [
+						E('div', { 'class': 'mc-empty-title', style: 'color:var(--mc-err)' }, '配置文件列表读取失败'),
+						E('div', { 'class': 'mc-empty-sub' },
+							String(msg || '未知错误') + ' —— 点「刷新」重试')
+					])
+				])
+			]));
+		}
+
+		/* renderList 只负责画，不发请求。refresh 发请求后调它。
+		 * 首屏直接拿 load() 已经取回的 files 数据画，不再多发一次 RPC。 */
+		function renderList(r) {
+			/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
+			var files = (r && (r.files || (r.result && r.result.files))) || [];
+			var activeName = (r && (r.active || (r.result && r.result.active))) || '';
+			var activeOrigin = (r && (r.active_origin || (r.result && r.result.active_origin))) || '';
+			if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
+			var total = 0;
+
+			/* 使用中的排最前，方便一眼看出当前跑的是哪份 */
+			files.sort(function(a, b) {
+				var aa = (a && a.active) ? 1 : 0, bb = (b && b.active) ? 1 : 0;
+				return bb - aa;
+			});
+
+			files.forEach(function(f) { total += parseInt(f.size || 0, 10); });
+			cfgCount.textContent = files.length ? (files.length + ' 份 · ' + fmtSize(total)) : '0 份';
+
+			renderActiveBar(activeName, activeOrigin, files);
+
+			while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+			if (!files.length) {
+				tbody.appendChild(E('tr', {}, [
+					E('td', { colspan: 4 }, [
+						E('div', { 'class': 'mc-empty' }, [
+							E('div', { 'class': 'mc-empty-title' }, '还没有配置文件'),
+							E('div', { 'class': 'mc-empty-sub' },
+								'往 ' + (r && r.dir ? r.dir : '/etc/mihomo/profiles')
+								+ ' 里放 .yaml，或直接把文件拖到上面的虚线框')
+						])
+					])
+				]));
+				return;
+			}
+
+			files.forEach(function(f) {
+				var isActive = !!f.active || (!!activeName && f.name === activeName);
+
+				var nameKids = [ E('strong', { title: f.name }, f.name) ];
+				if (isActive)
+					nameKids.push(E('span', { 'class': 'mc-badge' }, [ E('span', { 'class': 'mc-dot' }), '使用中' ]));
+
+				/* 窄屏把「大小 · 时间」并进文件名下面一行，省掉两列 */
+				var nameCell = E('td', {}, [
+					E('div', { 'class': 'mc-name' }, nameKids),
+					E('div', { 'class': 'mc-file-sub' }, fmtSize(f.size) + ' · ' + (f.mtime || '-')),
+					(isActive && activeOrigin && activeOrigin !== f.name)
+						? E('span', { 'class': 'mc-origin', title: '内容与 ' + activeOrigin + ' 完全相同' }, '≡ ' + activeOrigin)
+						: ''
+				]);
+
+				/* 当前生效的那份不给「切换」，避免误点；其余正常 */
+				var acts = [
+					E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
+						return callRead(f.name).then(function(x) {
+							if (!x || x.error) { notify('danger', (x && x.error) || '读取失败'); return; }
+							openEditor(x.name, x.content);
+						});
+					}) }, '编辑')
+				];
+				if (!isActive) {
+					acts.push(E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
+						return callApply(f.name).then(function(a) {
+							notify(a && a.ok ? 'success' : 'danger',
+								a && a.ok ? ('已切换到 ' + f.name + '，热加载不断流') : ('切换失败：' + ((a && a.msg) || '')));
+							if (a && a.ok) refresh();
+						});
+					}) }, '切换'));
+				}
+				acts.push(E('button', { 'class': 'cbi-button cbi-button-remove', click: ui.createHandlerFn(self, function() {
+					if (!confirm('确定删除 ' + f.name + ' ?')) return Promise.resolve();
+					return callDel(f.name).then(function(d) {
+						notify('success', (d && d.msg) || '已删除');
+						if (edName === f.name) closeEditor();
+						refresh();
+					});
+				}) }, '删除'));
+
+				tbody.appendChild(E('tr', { 'class': 'mc-tr' + (isActive ? ' mc-active' : '') }, [
+					nameCell,
+					E('td', { 'class': 'mc-col-size' }, [ fmtSize(f.size) ]),
+					E('td', { 'class': 'mc-col-time' }, [ f.mtime || '-' ]),
+					E('td', { 'class': 'mc-col-act' }, [ E('div', { 'class': 'mc-actions' }, acts) ])
+				]));
+			});
+		}
+
+		function refresh() {
+			return callFiles().then(renderList, function(err) {
+				cfgCount.textContent = '读取失败';
+				listError(err && (err.message || err));
+			});
+		}
+
+		/* ---------------- 编辑器 ---------------- */
+		var edName = null;
+		var editor = E('div', { 'class': 'mc-editor' });
+		var edTitle = E('div', { 'class': 'mc-ed-title' }, '编辑器');
+		var edCount = E('div', { 'class': 'mc-ed-count' }, '');
+		var edGutter = E('div', { 'class': 'mc-gutter' }, '1');
+		var edArea = E('textarea', { 'class': 'mc-code', spellcheck: 'false', wrap: 'off' });
+
+		/* 行号槽和文本域用同一套 font-size/line-height（12px/20px），
+		 * 行号才能和代码行严格对齐；只同步纵向滚动。 */
+		function syncGutter() {
+			var n = edArea.value.split('\n').length;
+			var s = '';
+			for (var i = 1; i <= n; i++) s += i + '\n';
+			edGutter.textContent = s;
+			edGutter.scrollTop = edArea.scrollTop;
+			edCount.textContent = n + ' 行 · ' + edArea.value.length + ' 字符';
+		}
+
+		edArea.addEventListener('input', function() {
+			if (edName) edTitle.classList.add('is-dirty');
+			syncGutter();
+		});
+		edArea.addEventListener('scroll', function() { edGutter.scrollTop = edArea.scrollTop; });
+		edArea.addEventListener('keydown', function(ev) {
+			if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'S')) {
+				ev.preventDefault();
+				saveEditor(!!ev.shiftKey);
+			}
+			else if (ev.key === 'Escape') {
+				ev.preventDefault();
+				closeEditor();
+			}
+			/* Tab 缩进两格，别让焦点跳走 */
+			else if (ev.key === 'Tab') {
+				ev.preventDefault();
+				var s = edArea.selectionStart, e2 = edArea.selectionEnd;
+				edArea.value = edArea.value.slice(0, s) + '  ' + edArea.value.slice(e2);
+				edArea.selectionStart = edArea.selectionEnd = s + 2;
+				edTitle.classList.add('is-dirty');
+				syncGutter();
+			}
+		});
+
+		function openEditor(name, content) {
+			edName = name;
+			edTitle.textContent = '编辑器 — ' + name;
+			edTitle.classList.remove('is-dirty');
+			edArea.value = content || '';
+			editor.classList.add('is-open');
+			syncGutter();
+			/* 每次打开都回到第一行，不继承上次的滚动位置 */
+			function toTop() {
+				edArea.scrollTop = 0;
+				edArea.scrollLeft = 0;
+				edGutter.scrollTop = 0;
+				if (edArea.setSelectionRange) edArea.setSelectionRange(0, 0);
+			}
+			toTop();
+			try { edArea.focus(); } catch (e) {}
+			toTop();
+			if (window.requestAnimationFrame) {
+				window.requestAnimationFrame(toTop);
+				window.requestAnimationFrame(function() {
+					window.requestAnimationFrame(toTop);
+				});
+			}
+		}
+
+		function closeEditor() {
+			editor.classList.remove('is-open');
+			edName = null;
+			edArea.value = '';
+			edTitle.classList.remove('is-dirty');
+		}
+
+		function saveEditor(apply) {
+			if (!edName) return Promise.resolve();
+			var name = edName;
+			return callWrite(name, edArea.value).then(function(r) {
+				if (!r || r.error) { notify('danger', '保存失败：' + ((r && r.error) || '未知错误')); return; }
+				edTitle.classList.remove('is-dirty');
+				notify('success', r.msg || '已保存');
+				if (apply) {
+					return callApply(name).then(function(a) {
+						notify(a && a.ok ? 'success' : 'danger',
+							a && a.ok ? '已热加载，不断流' : ('热加载失败：' + ((a && a.msg) || '')));
+						refresh();
+					});
+				}
+				refresh();
+			});
+		}
+
+		editor.appendChild(E('div', { 'class': 'mc-ed-head' }, [
+			edTitle,
+			E('div', { 'class': 'mc-grow' }),
+			edCount,
+			E('button', { 'class': 'cbi-button cbi-button-reset', style: 'padding:3px 9px!important',
+				title: '关闭 (Esc)', click: function() { closeEditor(); } }, '✕')
+		]));
+		editor.appendChild(E('div', { 'class': 'mc-code-box' }, [ edGutter, edArea ]));
+		editor.appendChild(E('div', { 'class': 'mc-ed-foot' }, [
+			E('span', { 'class': 'mc-ed-hint' }, 'Ctrl+S 保存 · Ctrl+Shift+S 保存并热加载 · Esc 关闭'),
+			E('div', { 'class': 'mc-grow' }),
+			E('button', { 'class': 'cbi-button cbi-button-save',
+				click: ui.createHandlerFn(self, function() { return saveEditor(false); }) }, '保存'),
+			E('button', { 'class': 'cbi-button cbi-button-apply',
+				click: ui.createHandlerFn(self, function() { return saveEditor(true); }) }, '保存并热加载')
+		]));
+
+		var table = E('table', { 'class': 'mc-table' }, [
+			E('thead', {}, [
+				E('tr', {}, [
+					E('th', {}, '文件名'),
+					E('th', { 'class': 'mc-col-size' }, '大小'),
+					E('th', { 'class': 'mc-col-time' }, '修改时间'),
+					E('th', { 'class': 'mc-col-act' }, '操作')
+				])
+			]),
+			tbody
+		]);
+
+		var cfgCard = card('配置文件',
+			E('span', { 'class': 'mc-pill mc-pill-info' }, [
+				E('span', { 'class': 'mc-dot' }),
+				cfgCount
+			]), [
+			abBar,
+			dropzone,
+			cfgDirNote,
+			E('div', { 'class': 'mc-table-wrap' }, [ table ]),
+			editor
+		]);
+
+		/* ================================================================
+		 * 内核
+		 * ================================================================ */
 		var kLatest = E('div', { 'class': 'mc-note' }, '最新正式版：未查询');
 		var kLog = E('pre', { 'class': 'mc-log' });
 
@@ -393,23 +831,11 @@ return view.extend({
 			kLog.style.display = txt ? '' : 'none';
 		}
 
-		function kRichMsg(txt) {
-			return E('div', { style: 'font-size:12px;font-family:monospace;white-space:pre-wrap;max-height:260px;overflow:auto' }, txt || '');
-		}
-
 		function kNotify(ok, title, txt) {
 			ui.addNotification(null, [
 				E('p', {}, title),
-				kRichMsg(txt)
+				richMsg(txt)
 			], ok ? 'success' : 'danger');
-		}
-
-		function busy(btn, label, work) {
-			var old = btn.textContent;
-			btn.disabled = true;
-			btn.textContent = label;
-			return work().then(function(v) { btn.disabled = false; btn.textContent = old; return v; },
-				function(e) { btn.disabled = false; btn.textContent = old; throw e; });
 		}
 
 		/* 通道下拉只有「正式版 / 测试版」两项，把查到的 tag 贴到正式版那项上 */
@@ -451,11 +877,21 @@ return view.extend({
 			});
 		}
 
-		var kVerSel = E('select', { 'class': 'cbi-input-select', style: 'min-width:190px' }, [
+		var kVerSel = E('select', { 'class': 'cbi-input-select', style: 'min-width:180px' }, [
 			E('option', { value: 'release' }, '正式版'),
 			E('option', { value: 'alpha' }, '测试版（alpha）')
 		]);
-		var kFileInput = E('input', { type: 'file', style: 'flex:1;min-width:220px' });
+		var kFileName = E('span', { 'class': 'mc-file-name' }, '未选择文件');
+		var kFileInput = E('input', { type: 'file' });
+		kFileInput.addEventListener('change', function() {
+			var f = kFileInput.files && kFileInput.files[0];
+			kFileName.textContent = f ? (f.name + ' · ' + fmtSize(f.size)) : '未选择文件';
+		});
+		var kFilePick = E('label', { 'class': 'mc-file-btn', title: '选择本机内核文件（.gz 或裸二进制）' }, [
+			kFileInput,
+			E('span', {}, '⇪'),
+			E('span', {}, '选择内核文件')
+		]);
 
 		var kBtnCheck = E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
 			return busy(this, '查询中...', doKCheck);
@@ -522,7 +958,7 @@ return view.extend({
 			]),
 			kLatest,
 			E('div', { 'class': 'mc-tools' }, [ kVerSel, kBtnCheck, kBtnInstall ]),
-			E('div', { 'class': 'mc-tools' }, [ kFileInput, kBtnUpload ]),
+			E('div', { 'class': 'mc-tools' }, [ kFilePick, kFileName, kBtnUpload ]),
 			E('div', { 'class': 'mc-note' },
 				'下拉只选通道：正式版取 GitHub 最新 vX.Y.Z，测试版取 alpha 滚动发布'
 				+ '（tag 恒定、资源名带 commit 短 sha）。也可上传本机内核文件（.gz 或裸二进制）'
@@ -531,7 +967,9 @@ return view.extend({
 			kLog
 		]);
 
-		/* ---------------- 面板 (zashboard) ---------------- */
+		/* ================================================================
+		 * Web 面板 (zashboard)
+		 * ================================================================ */
 		var uLatest = E('div', { 'class': 'mc-note' }, '最新版本：未查询');
 		var uLog = E('pre', { 'class': 'mc-log' });
 
@@ -543,7 +981,7 @@ return view.extend({
 		function uNotify(ok, title, txt) {
 			ui.addNotification(null, [
 				E('p', {}, title),
-				kRichMsg(txt)
+				richMsg(txt)
 			], ok ? 'success' : 'danger');
 		}
 
@@ -629,244 +1067,7 @@ return view.extend({
 			uLog
 		]);
 
-		/* ---------------- 编辑器 ---------------- */
-		var edName = null;
-		/* editor 必须在这里先建好空壳：openEditor() 是函数声明（会提升），
-		   点“查看/编辑”时可能比下面那行 var editor = ... 更早被调用到，
-		   那时 editor 还是 undefined，editor.style 直接抛 TypeError ——
-		   表现出来的现象就是点了没反应。先 const 出来再往里面填内容。 */
-		var editor = E('div', { 'class': 'mc-editor' });
-		var edTitle = E('div', { 'class': 'mc-editor-title' }, '编辑器');
-		var edArea = E('textarea', {
-			'class': 'mc-code',
-			spellcheck: 'false'
-		});
-
-		function openEditor(name, content) {
-			edName = name;
-			edTitle.textContent = '编辑器 — ' + name;
-			edArea.value = content || '';
-			/* 注意：CSS 里 .mc-editor 就是 display:none，这里置成 '' 等于把内联样式清空、
-			   回落到 CSS 的 none，编辑器永远打不开。必须显式写 block。 */
-			editor.style.display = 'block';
-			/* 每次打开都回到第一行，不继承上次的滚动位置 */
-			function toTop() {
-				edArea.scrollTop = 0;
-				edArea.scrollLeft = 0;
-				if (edArea.setSelectionRange) edArea.setSelectionRange(0, 0);
-			}
-			toTop();
-			try { edArea.focus(); } catch (e) {}
-			toTop();
-			if (window.requestAnimationFrame) {
-				window.requestAnimationFrame(toTop);
-				window.requestAnimationFrame(function() {
-					window.requestAnimationFrame(toTop);
-				});
-			}
-		}
-
-		function saveEditor(apply) {
-			if (!edName) return Promise.resolve();
-			return callWrite(edName, edArea.value).then(function(r) {
-				if (!r || r.error) { notify('danger', '保存失败：' + ((r && r.error) || '未知错误')); return; }
-				notify('success', r.msg || '已保存');
-				if (apply) {
-					return callApply(edName).then(function(a) {
-						notify(a && a.ok ? 'success' : 'danger',
-							a && a.ok ? '已热加载，不断流' : ('热加载失败：' + ((a && a.msg) || '')));
-						refresh();
-					});
-				}
-				refresh();
-			});
-		}
-
-		editor.appendChild(edTitle);
-		editor.appendChild(edArea);
-		editor.appendChild(E('div', { 'class': 'mc-tools' }, [
-			E('button', { 'class': 'cbi-button cbi-button-save', click: ui.createHandlerFn(self, function() { return saveEditor(false); }) }, '保存'),
-			E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() { return saveEditor(true); }) }, '保存并热加载'),
-			E('button', { 'class': 'cbi-button cbi-button-reset', click: function() { editor.style.display = 'none'; edName = null; } }, '关闭')
-		]));
-
-		/* ---------------- 文件列表 ---------------- */
-		var tbody = E('tbody', {});
-		var cfgPillText = E('span', {}, '0 份');
-		var cfgDirNote = E('div', { 'class': 'mc-note' },
-			'配置目录：' + (st.dir || '/etc/mihomo/profiles'));
-
-		/* RPC 失败时别再假装「还没有配置文件」——那会让用户以为文件丢了。
-		   明确报错 + 目录路径 + 刷新按钮，一眼能判断是空目录还是接口挂了。 */
-		function listError(msg) {
-			while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
-			tbody.appendChild(E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td', colspan: 4 }, [
-					E('div', { 'class': 'mc-empty' }, [
-						E('div', { 'class': 'mc-empty-title', style: 'color:#c00' }, '配置文件列表读取失败'),
-						E('div', { 'class': 'mc-empty-sub' },
-							String(msg || '未知错误') + ' —— 点「刷新」重试')
-					])
-				])
-			]));
-		}
-
-		/* renderList 只负责画，不发请求。refresh 发请求后调它。
-		 * 首屏直接拿 load() 已经取回的 files 数据画，不再多发一次 RPC。 */
-		function renderList(r) {
-			/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
-			var files = (r && (r.files || (r.result && r.result.files))) || [];
-			var activeName = (r && (r.active || (r.result && r.result.active))) || '';
-			/* 重启后 mihomo 只认 config.yaml，真正生效的文件名就丢了；
-			 * rpcd 用内容 md5 反查出「来源」，这里顺手提示一句 */
-			var activeOrigin = (r && (r.active_origin || (r.result && r.result.active_origin))) || '';
-			if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
-			var total = 0;
-
-			/* 使用中的排最前，方便一眼看出当前跑的是哪份 */
-			files.sort(function(a, b) {
-				var aa = (a && a.active) ? 1 : 0, bb = (b && b.active) ? 1 : 0;
-				return bb - aa;
-			});
-
-			files.forEach(function(f) { total += parseInt(f.size || 0, 10); });
-			cfgVal.textContent = files.length + ' 份';
-			cfgSub.textContent = files.length
-				? ('合计 ' + fmtSize(total) + (activeName ? (' · 使用中：' + activeName) : ''))
-				: '还没有配置';
-			cfgPillText.textContent = files.length + ' 份';
-
-			while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
-			if (!files.length) {
-				tbody.appendChild(E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td', colspan: 4 }, [
-						E('div', { 'class': 'mc-empty' }, [
-							E('div', { 'class': 'mc-empty-title' }, '还没有配置文件'),
-							E('div', { 'class': 'mc-empty-sub' },
-								'往 ' + (r && r.dir ? r.dir : '/etc/mihomo/profiles')
-								+ ' 里放 .yaml，或在上面选文件上传')
-						])
-					])
-				]));
-				return;
-			}
-			files.forEach(function(f) {
-				var isActive = !!f.active || (!!activeName && f.name === activeName);
-				/* title 放完整名：窄屏下文件名会被省略号截断，hover 还能看全 */
-				var nameKids = [ E('strong', { title: f.name }, f.name) ];
-				if (isActive)
-					nameKids.push(E('span', { 'class': 'mc-badge' }, [ E('span', { 'class': 'mc-dot' }), '使用中' ]));
-				/* config.yaml 是 apply 拷出来的副本时，把原始文件名带上 */
-				if (isActive && activeOrigin && f.name === activeName)
-					nameKids.push(E('span', { 'class': 'mc-origin',
-						title: '内容与 ' + activeOrigin + ' 完全相同，切换时被拷贝成 ' + f.name }, '≡ ' + activeOrigin));
-
-				/* 当前生效的那份不给「切换」，避免误点；其余正常 */
-				var swBtn = isActive
-					? E('button', { 'class': 'cbi-button cbi-button-apply', disabled: true, title: '当前正在使用' }, '使用中')
-					: E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {
-						return callApply(f.name).then(function(a) {
-							notify(a && a.ok ? 'success' : 'danger',
-								a && a.ok ? ('已切换到 ' + f.name + '，热加载不断流') : ('切换失败：' + ((a && a.msg) || '')));
-							if (a && a.ok) refresh();
-						});
-					}) }, '切换');
-
-				tbody.appendChild(E('tr', { 'class': 'tr' + (isActive ? ' mc-active' : '') }, [
-					E('td', { 'class': 'td' }, nameKids),
-					E('td', { 'class': 'td' }, [ fmtSize(f.size) ]),
-					E('td', { 'class': 'td' }, [ f.mtime || '-' ]),
-					/* 操作列包一层 flex：窄屏下按钮可以折行，不会把表格撑出横向滚动条 */
-					E('td', { 'class': 'td' }, [
-						E('div', { 'class': 'mc-actions' }, [
-							E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
-								return callRead(f.name).then(function(x) {
-									if (!x || x.error) { notify('danger', (x && x.error) || '读取失败'); return; }
-									openEditor(x.name, x.content);
-								});
-							}) }, '查看/编辑'),
-							swBtn,
-							E('button', { 'class': 'cbi-button cbi-button-remove', click: ui.createHandlerFn(self, function() {
-								if (!confirm('确定删除 ' + f.name + ' ?')) return Promise.resolve();
-								return callDel(f.name).then(function(d) {
-									notify('success', (d && d.msg) || '已删除');
-									if (edName === f.name) { editor.style.display = 'none'; edName = null; }
-									refresh();
-								});
-							}) }, '删除')
-						])
-					])
-				]));
-			});
-		}
-
-		function refresh() {
-			return callFiles().then(renderList, function(err) {
-				cfgVal.textContent = '—';
-				cfgSub.textContent = '读取失败';
-				cfgPillText.textContent = '读取失败';
-				listError(err && (err.message || err));
-			});
-		}
-
-		/* ---------------- 上传 ---------------- */
-		var upFile = E('input', { type: 'file', accept: '.yaml,.yml' });
-		var upName = E('input', { 'class': 'mc-input', style: 'flex:1;min-width:180px', placeholder: '保存为文件名（可留空）' });
-
-		function doUpload() {
-			var file = upFile.files && upFile.files[0];
-			if (!file) { notify('warning', '先选一个 .yaml 文件'); return Promise.resolve(); }
-			var name = (upName.value || file.name || 'config.yaml').trim();
-			/* 允许中文名，只把路径分隔符换掉，免得从别处粘了完整路径 */
-			name = name.replace(/^.*[\/\\]/, '').replace(/[\/\\]/g, '_').trim();
-			if (!name) name = 'config.yaml';
-			if (!/\.ya?ml$/i.test(name)) name += '.yaml';
-			return file.text().then(function(txt) {
-				if (!/^\s*(proxies|proxy-providers|proxy-groups):/m.test(txt)) {
-					notify('danger', '不是合法 clash 配置（缺 proxies / proxy-providers / proxy-groups 段）');
-					return;
-				}
-				return callWrite(name, txt).then(function(r) {
-					if (!r || r.error) { notify('danger', '上传失败：' + ((r && r.error) || '')); return; }
-					notify('success', r.msg || ('已上传 ' + name));
-					upName.value = '';
-					upFile.value = '';
-					refresh();
-				});
-			});
-		}
-
-		var table = E('table', { 'class': 'table' }, [
-			E('thead', { 'class': 'thead' }, [
-				E('tr', { 'class': 'tr' }, [
-					E('th', { 'class': 'th' }, '文件名'),
-					E('th', { 'class': 'th' }, '大小'),
-					E('th', { 'class': 'th' }, '修改时间'),
-					E('th', { 'class': 'th' }, '操作')
-				])
-			]),
-			tbody
-		]);
-
-		var cfgCard = card('配置文件',
-			E('span', { 'class': 'mc-pill mc-pill-info' }, [
-				E('span', { 'class': 'mc-dot' }),
-				cfgPillText
-			]), [
-			E('div', { 'class': 'mc-field' }, [
-				upFile,
-				upName,
-				E('button', { 'class': 'cbi-button cbi-button-action', click: ui.createHandlerFn(self, doUpload) }, '上传'),
-				E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
-					var b = this;
-					return busy(b, '刷新中...', function() { return refresh(); });
-				}) }, '刷新')
-			]),
-			cfgDirNote,
-			E('div', { 'class': 'mc-table-wrap' }, [ table ]),
-			editor
-		]);
-
+		/* ---------------- 首屏填充 ---------------- */
 		/* 首屏直接用 load() 已经取回的 files 画，不再多发一次 RPC。
 		 * 之前这里是 refresh()，等于首屏重复请求 files —— 白白多占一个 worker。 */
 		renderList(st);
@@ -874,14 +1075,14 @@ return view.extend({
 		   uhttpd 只有 max_requests 3 个 worker，两个请求就把池子占满，
 		   后面「刷新」要读文件列表的请求只能排队 → 浏览器 XHR 超时。
 		   所以只在 mihomo 运行时才自动查；停止时留空让用户手动点「检查最新版」。 */
-		if (st.running)
+		if (running) {
 			doKCheck();
-		else
-			kLatest.textContent = '内核未运行，点「检查最新版」联网查询';
-		if (st.running)
 			doUCheck();
-		else
+		}
+		else {
+			kLatest.textContent = '内核未运行，点「检查最新版」联网查询';
 			uLatest.textContent = '内核未运行，点「检查最新版」联网查询';
+		}
 
 		/* Lua 兼容模式下 LuCI 会在页面底部塞一个 CBI 页脚（保存并应用/保存/重置），
 		   本视图不是 form.Map，那些按钮无意义，直接摘掉 */
@@ -897,12 +1098,11 @@ return view.extend({
 
 		return E('div', { 'class': 'mc-root' }, [
 			E('style', { type: 'text/css' }, MC_CSS),
-			hero,
-			stats,
-			svcCard,
-			kernelCard,
-			uiCard,
-			cfgCard
+			E('div', { 'class': 'mc-wrap' }, [
+				hero,
+				cfgCard,
+				E('div', { 'class': 'mc-dual' }, [ kernelCard, uiCard ])
+			])
 		]);
 	}
 });

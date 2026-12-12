@@ -18,6 +18,7 @@ import gzip
 import hashlib
 import io
 import os
+import re
 import struct
 import tarfile
 
@@ -25,9 +26,28 @@ from adb_writer import write_package
 
 # ---------------------------------------------------------------- 包元数据
 
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def makefile_var(name, default):
+    """从 Makefile 读 PKG_VERSION / PKG_RELEASE。
+
+    版本号只允许有一个真相源。以前这里和 Makefile 各写一份，
+    改了 Makefile 忘了这行，dist/ 里就会出现两个不同数字的包。
+    """
+    path = os.path.join(ROOT, "Makefile")
+    try:
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+    except OSError:
+        return default
+    m = re.search(r"^%s\s*[:+?]?=\s*(\S+)" % re.escape(name), src, re.M)
+    return m.group(1) if m else default
+
+
 PKG_NAME = "luci-app-mihomo-config"
-PKG_VERSION = "0.0.007"
-PKG_RELEASE = "1"
+PKG_VERSION = makefile_var("PKG_VERSION", "0.0.000")
+PKG_RELEASE = makefile_var("PKG_RELEASE", "1")
 PKG_LICENSE = "MIT"
 PKG_MAINTAINER = "zhurui360"
 PKG_URL = "https://github.com/zhurui360-dot/luci-app-mihomo-config"
@@ -35,8 +55,6 @@ PKG_DESC = ("LuCI app: manage mihomo (Clash.Meta) config files, core binary and 
             "zashboard web panel. Hot reload, online core upgrade with ARM-aware "
             "arch detection, panel upgrade and rollback.")
 PKG_DEPENDS = ["libc", "curl", "ca-bundle"]
-
-ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # (设备绝对路径, 仓库内相对路径, 权限)
 FILES = [
