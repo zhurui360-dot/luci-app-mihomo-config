@@ -9,7 +9,7 @@ OpenWrt / iStoreOS 上的 mihomo（Clash.Meta）管理插件。装完之后在 L
 | 区块 | 内容 |
 |---|---|
 | 状态条 | 运行状态、PID、内核版本、启动 / 停止 / 重启、开机自启开关 |
-| **配置文件**（首屏第一位） | 当前生效配置、拖拽上传、文件列表（编辑 / 切换 / 删除）、内置编辑器 |
+| **配置文件**（首屏第一位） | 当前生效配置、拖拽上传、文件列表（编辑 / 下载 / 切换 / 删除）、内置编辑器 |
 | 内核 | 版本、架构、在线升级、本地上传、回滚 |
 | Web 面板 | zashboard 版本、在线升级、回滚 |
 
@@ -18,6 +18,14 @@ OpenWrt / iStoreOS 上的 mihomo（Clash.Meta）管理插件。装完之后在 L
 
 编辑器带行号槽，`Ctrl+S` 保存、`Ctrl+Shift+S` 保存并热加载、`Esc` 关闭；
 文件名下面用 `≡` 标出「内容与哪份配置相同」（重启后 mihomo 只认 `config.yaml`，来源会丢）。
+
+每行都有「下载」，点了直接把配置存到本机，文件名原样保留（含中文）。实现上走
+`blob` 这个 ubus 方法拿 base64 再在浏览器里拼 Blob —— 配置文件在
+`/etc/mihomo/profiles/` 下，不在 uhttpd 文档根里，没法直接给个链接点开；
+走 ubus 也就顺带复用了已有的 ACL，不用另起一个 CGI。
+
+> 编码器是三级兜底：`base64` 命令 → `openssl base64 -A` → 纯 awk 实现。
+> iStoreOS 上实测 `base64` 命令没装、busybox 也没编这个 applet，只有 openssl。
 
 ## 一键安装
 
@@ -55,22 +63,22 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 
 ```sh
 # apk 系统
-wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.008/luci-app-mihomo-config-0.0.008-r1.apk
+wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.009/luci-app-mihomo-config-0.0.009-r1.apk
 apk add --allow-untrusted /tmp/a.apk
 
 # opkg 系统
-wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.008/luci-app-mihomo-config_0.0.008-r1_all.ipk
+wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.009/luci-app-mihomo-config_0.0.009-r1_all.ipk
 opkg install /tmp/a.ipk
 ```
 
-Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.008
+Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.009
 
 仓库 `dist/` 下也留了一份同样的文件，可以直接 raw 下载：
 
 | 文件 | 适用 | 安装 |
 |---|---|---|
-| `luci-app-mihomo-config_0.0.008-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
-| `luci-app-mihomo-config-0.0.008-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
+| `luci-app-mihomo-config_0.0.009-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
+| `luci-app-mihomo-config-0.0.009-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
 
 怎么判断自己是哪种：
 
@@ -83,12 +91,12 @@ command -v apk >/dev/null && echo apk || echo opkg
 ```sh
 # opkg
 wget -O /tmp/luci-app-mihomo-config.ipk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.008-r1_all.ipk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.009-r1_all.ipk
 opkg install /tmp/luci-app-mihomo-config.ipk
 
 # apk
 wget -O /tmp/luci-app-mihomo-config.apk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.008-r1.apk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.009-r1.apk
 apk add --allow-untrusted /tmp/luci-app-mihomo-config.apk
 ```
 

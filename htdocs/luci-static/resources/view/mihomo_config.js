@@ -8,6 +8,7 @@ var callFiles  = rpc.declare({ object: 'luci.mihomo_config', method: 'files',   
  * 合并成 1 个请求后只占 1 个 worker。 */
 var callOverview = rpc.declare({ object: 'luci.mihomo_config', method: 'overview', expect: { result: {} } });
 var callRead   = rpc.declare({ object: 'luci.mihomo_config', method: 'read',    params: [ 'name' ], expect: { result: {} } });
+var callBlob   = rpc.declare({ object: 'luci.mihomo_config', method: 'blob',    params: [ 'name' ], expect: { result: {} } });
 var callWrite  = rpc.declare({ object: 'luci.mihomo_config', method: 'write',   params: [ 'name', 'content' ], expect: { result: {} } });
 var callApply  = rpc.declare({ object: 'luci.mihomo_config', method: 'apply',   params: [ 'name' ], expect: { result: {} } });
 var callDel    = rpc.declare({ object: 'luci.mihomo_config', method: 'del',     params: [ 'name' ], expect: { result: {} } });
@@ -151,7 +152,8 @@ color:var(--mc-ok);border:1px solid color-mix(in srgb,var(--mc-ok) 38%,transpare
 background:color-mix(in srgb,var(--mc-ok) 10%,transparent)}\
 .mc-badge .mc-dot{animation:mc-pulse 2.4s ease-out infinite}\
 .mc-actions{display:flex;gap:6px;justify-content:flex-end;align-items:center;flex-wrap:nowrap}\
-.mc-root .mc-actions .cbi-button{margin:0!important;padding:4px 11px!important;font-size:12px!important;border-radius:7px!important}\
+.mc-root .mc-actions .cbi-button{margin:0!important;padding:4px 11px!important;font-size:12px!important;\
+border-radius:7px!important;flex:0 0 auto;white-space:nowrap}\
 .mc-empty{padding:24px 10px;text-align:center}\
 .mc-empty-title{font-size:12.5px;font-weight:650;margin-bottom:4px}\
 .mc-empty-sub{font-size:11.5px;color:var(--mc-dim);font-family:var(--mc-mono);word-break:break-all}\
@@ -249,6 +251,7 @@ box-shadow:none!important;cursor:not-allowed}\
 .mc-name strong{max-width:100%}\
 .mc-actions{justify-content:flex-start;margin-top:9px;gap:7px}\
 .mc-root .mc-actions .cbi-button{flex:1 1 0;text-align:center;padding:6px 4px!important;font-size:11.5px!important}\
+.mc-root .mc-actions .cbi-button-remove{flex:1 1 0;padding:6px 4px!important}\
 .mc-code-box{height:340px}\
 .mc-gutter{min-width:2.8em;padding:12px 6px 12px 9px}\
 .mc-ab-meta{margin-left:0;width:100%}\
@@ -269,6 +272,38 @@ function fmtSize(n) {
 	if (n > 1048576) return (n / 1048576).toFixed(1) + ' MB';
 	if (n > 1024) return (n / 1024).toFixed(1) + ' KB';
 	return n + ' B';
+}
+
+/* ---------------------------------------------------------------- 下载
+ * 配置文件在 /etc/mihomo/profiles/ 下，不在 uhttpd 文档根（/www）上，
+ * 所以不能直接 <a download href="/etc/...">，指过去必 404。
+ *
+ * 走现有 JSON-RPC 取 base64，前端还原成 Blob 再触发下载：
+ *   - 不新增 CGI，不用另做鉴权（ubus 的 ACL 已经管住了）
+ *   - base64 是纯 ASCII，不用担心 JSON/shell 转义把 \r\n 吃掉
+ *   - Blob + createObjectURL 全程留在页面里，不必落临时文件
+ */
+function b64ToBytes(b64) {
+	var bin = atob(b64), n = bin.length, out = new Uint8Array(n);
+	for (var i = 0; i < n; i++) out[i] = bin.charCodeAt(i) & 0xff;
+	return out;
+}
+
+function saveBlob(bytes, name) {
+	/* type 给 octet-stream：浏览器一律走「下载」而不是「内联预览」 */
+	var url = URL.createObjectURL(new Blob([ bytes ], { type: 'application/octet-stream' }));
+	var a = document.createElement('a');
+	a.href = url;
+	a.download = name;
+	/* 必须挂进 DOM，Firefox 里游离节点的 click() 不触发下载 */
+	a.style.display = 'none';
+	document.body.appendChild(a);
+	a.click();
+	/* 立刻 revoke 在部分 WebKit 上会把还没开始的下载掐掉，延后一点 */
+	setTimeout(function() {
+		document.body.removeChild(a);
+		URL.revokeObjectURL(url);
+	}, 2000);
 }
 
 /* 从 mihomo -v 的整行长文本里抠出版本号：
@@ -649,7 +684,26 @@ return view.extend({
 							if (!x || x.error) { notify('danger', (x && x.error) || '读取失败'); return; }
 							openEditor(x.name, x.content);
 						});
-					}) }, '编辑')
+					}) }, '编辑'),
+					E('button', { 'class': 'cbi-button cbi-button-neutral', title: '下载到本机', click: ui.createHandlerFn(self, function() {
+						return callBlob(f.name).then(function(b) {
+							if (!b || b.error || !b.b64) {
+								notify('danger', (b && b.error) || '下载失败：没有拿到文件内容');
+								return;
+							}
+							var bytes;
+							try {
+								bytes = b64ToBytes(b.b64);
+							} catch (e) {
+								notify('danger', '下载失败：内容解码出错');
+								return;
+							}
+							saveBlob(bytes, f.name);
+							/* 下载本身浏览器就有反馈，这里只给一条轻提示。
+							 * 用 info 不用 success：连点几个文件不该刷出一排绿条糊住页头。 */
+							notify('info', '已开始下载 ' + f.name + '（' + fmtSize(bytes.length) + '）');
+						});
+					}) }, '下载')
 				];
 				if (!isActive) {
 					acts.push(E('button', { 'class': 'cbi-button cbi-button-apply', click: ui.createHandlerFn(self, function() {

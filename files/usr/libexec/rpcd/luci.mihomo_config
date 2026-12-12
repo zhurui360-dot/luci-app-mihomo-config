@@ -204,6 +204,92 @@ m_read() {
 	json_dump
 }
 
+# 下载用：把某个配置文件 base64 回来，前端转 Blob 存盘。
+#
+# 为什么不直接用 <a download href="/etc/mihomo/profiles/xxx.yaml">：
+# 那个目录不在 uhttpd 文档根（/www）下，指过去必 404。要么起个 CGI 现读，
+# 要么走已经有的 JSON-RPC —— 后者少一个要部署、要单独鉴权的 CGI
+# （ubus 的 ACL 已经管住访问权限）。
+#
+# 为什么用 base64 而不是直接塞 content 字段：
+# read 走 json_add_string，内容会先被 shell 变量嚼一遍（command substitution
+# 吃掉行尾换行），再经过 bus/json 转义；下载要的是逐字节一致，所以先编码成
+# 纯 ASCII 再包一层，转义风险归零。
+#
+# 编码器三级兜底，这机器上实测踩过的坑：
+#   1) GNU/base64 命令      —— iStoreOS 上压根没装（"base64: not found"）
+#   2) busybox base64       —— 这版 busybox 没编进去（"applet not found"）
+#   3) openssl base64 -A    —— 有，且 -A 正好是不折行（等价 -w0）
+#   4) 纯 shell 实现        —— 最后兜底，慢但只要有 ash 就能跑
+#
+# 注意别写成 busybox base64：applet 缺失时 busybox 会 exit 127，
+# 前面的 `command -v busybox` 判断形同虚设，只能真跑一次看结果。
+m_b64_encode() {
+	local f="$1"
+	if command -v base64 >/dev/null 2>&1; then
+		base64 < "$f" 2>/dev/null | tr -d '\n' && return 0
+	fi
+	if command -v openssl >/dev/null 2>&1; then
+		openssl base64 -A -in "$f" 2>/dev/null && return 0
+	fi
+	# 纯 shell：按 3 字节一组查表。awk 比 shell 循环快一个数量级，且
+	# busybox awk 一定在（jshn / uci 全依赖它）。
+	awk 'BEGIN{
+		b="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		while ((r = (getline line < ARGV[1])) > 0) buf = buf line "\n"
+		close(ARGV[1])
+		n = length(buf); out = ""
+		for (i = 1; i <= n; i += 3) {
+			c1 = ORD(substr(buf,i,1)); c2 = ORD(substr(buf,i+1,1)); c3 = ORD(substr(buf,i+2,1))
+			out = out substr(b,int(c1/4)+1,1) substr(b,(c1%4)*16+int(c2/16)+1,1) \
+			      ((i+1<=n)?substr(b,(c2%16)*4+int(c3/64)+1,1):"=") \
+			      ((i+2<=n)?substr(b,c3%64+1,1):"=")
+		}
+		printf "%s", out
+	}
+	function ORD(ch) {
+		if (ch == "") return 0
+		# busybox awk 没有 ord()，用 sprintf + index 反查
+		for (k = 1; k <= 255; k++) { if (sprintf("%c", k) == ch) return k }
+		return 0
+	}' "$f"
+}
+
+m_blob() {
+	local name f sz enc
+	json_get_var name name
+	if ! valid_name "$name"; then
+		json_init; json_add_object "result"
+		json_add_string "error" "非法文件名"
+		json_close_object; json_dump; return
+	fi
+	f="$DIR/$name"
+	if [ ! -f "$f" ]; then
+		json_init; json_add_object "result"
+		json_add_string "error" "文件不存在"
+		json_close_object; json_dump; return
+	fi
+	if [ ! -r "$f" ]; then
+		json_init; json_add_object "result"
+		json_add_string "error" "文件不可读"
+		json_close_object; json_dump; return
+	fi
+	enc=$(m_b64_encode "$f")
+	if [ -z "$enc" ]; then
+		json_init; json_add_object "result"
+		json_add_string "error" "编码失败：本机没有可用的 base64 编码器"
+		json_close_object; json_dump; return
+	fi
+	sz=$(stat -c %s "$f" 2>/dev/null)
+	json_init
+	json_add_object "result"
+	json_add_string "name" "$name"
+	json_add_string "size" "${sz:-0}"
+	json_add_string "b64" "$enc"
+	json_close_object
+	json_dump
+}
+
 m_write() {
 	local name content tmp
 	json_get_var name name
@@ -479,6 +565,7 @@ list)
 	json_add_object "read"
 		json_add_string "name" ""
 		json_close_object
+	json_add_object "blob"; json_close_object
 	json_add_object "write"
 		json_add_string "name" ""
 		json_add_string "content" ""
@@ -520,6 +607,7 @@ call)
 		files)   m_files ;;
 		overview) m_overview ;;
 		read)    m_read ;;
+		blob)    m_blob ;;
 		write)   m_write ;;
 		apply)   m_apply ;;
 		del)     m_del ;;

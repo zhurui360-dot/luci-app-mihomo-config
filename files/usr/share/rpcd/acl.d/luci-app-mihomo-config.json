@@ -4,7 +4,7 @@
 		"read": {
 			"ubus": {
 				"luci.mihomo_config": [
-					"status", "files", "overview", "read", "getcfg",
+					"status", "files", "overview", "read", "blob", "getcfg",
 					"kernel_info", "kernel_check", "kernel_backups",
 					"ui_info", "ui_check", "ui_backups"
 				]
