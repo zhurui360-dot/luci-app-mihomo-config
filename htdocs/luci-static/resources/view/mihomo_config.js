@@ -158,6 +158,7 @@ transition:transform .18s cubic-bezier(.4,0,.2,1)}\
 .mc-table-wrap .mc-badge .mc-dot{width:6px;height:6px;border-radius:50%;background:currentColor;animation:mc-pulse 2.4s ease-out infinite}\
 .mc-table-wrap tr.mc-active td{background:color-mix(in srgb,var(--mc-ok) 7%,transparent)}\
 .mc-table-wrap tr.mc-active .td:first-child{box-shadow:inset 3px 0 0 var(--mc-ok)}\
+.mc-table-wrap .mc-origin{display:block;margin-top:3px;font-size:11px;color:var(--mc-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\
 .mc-root .cbi-button[disabled]{opacity:.55;filter:grayscale(1);transform:none!important;box-shadow:none!important;cursor:not-allowed}\
 .mc-empty{padding:26px 10px;text-align:center}\
 .mc-empty-title{font-size:13px;font-weight:600;margin-bottom:4px}\
@@ -235,6 +236,7 @@ return view.extend({
 					version: (r[0] && r[0].version) || '',
 					dir: (r[0] && r[0].dir) || '',
 					active: (r[1] && r[1].active) || '',
+					active_origin: (r[1] && r[1].active_origin) || '',
 					files: (r[1] && r[1].files) || [],
 					kernel_info: (r[2] && r[2].info) || '',
 					ui_info: (r[3] && r[3].info) || ''
@@ -715,6 +717,9 @@ return view.extend({
 			/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
 			var files = (r && (r.files || (r.result && r.result.files))) || [];
 			var activeName = (r && (r.active || (r.result && r.result.active))) || '';
+			/* 重启后 mihomo 只认 config.yaml，真正生效的文件名就丢了；
+			 * rpcd 用内容 md5 反查出「来源」，这里顺手提示一句 */
+			var activeOrigin = (r && (r.active_origin || (r.result && r.result.active_origin))) || '';
 			if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
 			var total = 0;
 
@@ -751,6 +756,10 @@ return view.extend({
 				var nameKids = [ E('strong', { title: f.name }, f.name) ];
 				if (isActive)
 					nameKids.push(E('span', { 'class': 'mc-badge' }, [ E('span', { 'class': 'mc-dot' }), '使用中' ]));
+				/* config.yaml 是 apply 拷出来的副本时，把原始文件名带上 */
+				if (isActive && activeOrigin && f.name === activeName)
+					nameKids.push(E('span', { 'class': 'mc-origin',
+						title: '内容与 ' + activeOrigin + ' 完全相同，切换时被拷贝成 ' + f.name }, '≡ ' + activeOrigin));
 
 				/* 当前生效的那份不给「切换」，避免误点；其余正常 */
 				var swBtn = isActive

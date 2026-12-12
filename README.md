@@ -38,22 +38,22 @@ wget -O - https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config
 
 ```sh
 # apk 系统
-wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.005/luci-app-mihomo-config-0.0.005-r1.apk
+wget -O /tmp/a.apk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.006/luci-app-mihomo-config-0.0.006-r1.apk
 apk add --allow-untrusted /tmp/a.apk
 
 # opkg 系统
-wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.005/luci-app-mihomo-config_0.0.005-r1_all.ipk
+wget -O /tmp/a.ipk https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/download/v0.0.006/luci-app-mihomo-config_0.0.006-r1_all.ipk
 opkg install /tmp/a.ipk
 ```
 
-Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.005
+Release 页：https://github.com/zhurui360-dot/luci-app-mihomo-config/releases/tag/v0.0.006
 
 仓库 `dist/` 下也留了一份同样的文件，可以直接 raw 下载：
 
 | 文件 | 适用 | 安装 |
 |---|---|---|
-| `luci-app-mihomo-config_0.0.005-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
-| `luci-app-mihomo-config-0.0.005-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
+| `luci-app-mihomo-config_0.0.006-r1_all.ipk` | opkg（OpenWrt 24.10 及更早、老 iStoreOS） | `opkg install` |
+| `luci-app-mihomo-config-0.0.006-r1.apk` | apk-tools v3（OpenWrt 25.12+、iStoreOS apk 分支） | `apk add` |
 
 怎么判断自己是哪种：
 
@@ -66,12 +66,12 @@ command -v apk >/dev/null && echo apk || echo opkg
 ```sh
 # opkg
 wget -O /tmp/luci-app-mihomo-config.ipk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.005-r1_all.ipk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config_0.0.006-r1_all.ipk
 opkg install /tmp/luci-app-mihomo-config.ipk
 
 # apk
 wget -O /tmp/luci-app-mihomo-config.apk \
-  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.005-r1.apk
+  https://raw.githubusercontent.com/zhurui360-dot/luci-app-mihomo-config/main/dist/luci-app-mihomo-config-0.0.006-r1.apk
 apk add --allow-untrusted /tmp/luci-app-mihomo-config.apk
 ```
 
@@ -312,12 +312,17 @@ fi
 cp -f "$f" /etc/mihomo/config.yaml
 ```
 
-「使用中」标记也跟着分两层兜底：
+「使用中」标记分三层兜底：
 
-1. `.active` 里记 `<文件名> <PID>`；
-2. PID 对不上（说明 mihomo 重启过）就用 `config.yaml` 的 **md5 反查**是哪一份。
+1. `.active` 里记 `<文件名> <PID>`，PID 对得上就直接用（0 次 md5）；
+2. PID 对不上（说明 mihomo 重启过）就用 `config.yaml` 的 **md5 反查**是哪一份，
+   查完把当前 PID 写回 `.active`，下次刷新不再重扫；
+3. 反查时如果发现**另一份文件内容也和 `config.yaml` 相同**，把它记成「来源」写进
+   `.active` 第三列，页面上在 `config.yaml` 下面显示 `≡ 定制2机场-nikki-core.yaml`。
+   否则重启后只剩一个 `config.yaml`，用户根本看不出自己切的是哪家机场。
 
 因为第 1 步已经把选中文件拷成 `config.yaml` 了，md5 必然匹配得上，重启后标记不会丢。
+来源那一列每次读都会用 md5 复核，手改过 `config.yaml` 就自动摘掉，不会挂着过期信息骗人。
 
 ## 装完新版浏览器还是旧页面
 

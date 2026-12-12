@@ -79,13 +79,13 @@ emit_files_fields() {
 	json_add_string "dir" "$DIR"
 
 	# 当前生效配置：
-	#   1) 优先读 apply 写下的 .active 标记（含 mihomo PID）；
+	#   1) 优先读 apply 写下的 .active 标记（含 mihomo PID，可选第三列「来源」）；
 	#   2) PID 对不上说明 mihomo 重启过，运行时已回到 config.yaml，
 	#      标记失效 -> 用 config.yaml 的内容 md5 反查是哪一份；
 	#   3) 都对不上就是「没有明确生效的配置」（例如直接用外部文件启动）。
-	local active="" apid="" cur_pid="" f n sz mt cm
+	local active="" apid="" aorigin="" cur_pid="" f n sz mt cm origin=""
 	if [ -f "$DIR/.active" ]; then
-		read -r active apid < "$DIR/.active" 2>/dev/null
+		read -r active apid aorigin < "$DIR/.active" 2>/dev/null
 	fi
 	cur_pid=$(pidof mihomo 2>/dev/null | awk '{print $1}')
 	if [ -n "$apid" ] && [ "$apid" != "$cur_pid" ]; then
@@ -99,12 +99,33 @@ emit_files_fields() {
 				n=${f##*/}
 				case "$n" in .*) continue ;; esac
 				if [ "$(md5sum "$f" 2>/dev/null | awk '{print $1}')" = "$cm" ]; then
-					active="$n"; break
+					if [ -z "$active" ]; then
+						active="$n"
+					elif [ "$n" != "$active" ] && [ "$active" = "config.yaml" ] && [ -z "$origin" ]; then
+						# apply 把机场配置拷成 config.yaml 后，重启就只看得到 config.yaml。
+						# 内容撞上的另一个文件名就是「来源」，回给前端显示，别让用户猜。
+						origin="$n"
+					fi
 				fi
 			done
 		fi
 	fi
+	# 标记还新鲜时沿用上次算出的来源，但用 md5 复核一遍：
+	# 用户手改过 config.yaml 就不能再挂着旧来源骗人。
+	if [ -z "$origin" ] && [ "$active" = "config.yaml" ] && [ -n "$aorigin" ] \
+		&& [ -f "$DIR/$aorigin" ] && [ -f /etc/mihomo/config.yaml ]; then
+		[ "$(md5sum /etc/mihomo/config.yaml 2>/dev/null | awk '{print $1}')" = \
+		  "$(md5sum "$DIR/$aorigin" 2>/dev/null | awk '{print $1}')" ] && origin="$aorigin"
+	fi
+	# md5 反查成功说明 .active 里的 PID 已经过期（mihomo 重启过），
+	# 顺手把当前 PID 和来源写回去，免得之后每次刷新都重扫所有配置文件的 md5。
+	if [ -n "$active" ] && [ -n "$cur_pid" ]; then
+		_want="$active $cur_pid${origin:+ $origin}"
+		[ "$_want" = "$(cat "$DIR/.active" 2>/dev/null)" ] \
+			|| printf '%s\n' "$_want" > "$DIR/.active" 2>/dev/null
+	fi
 	json_add_string "active" "$active"
+	json_add_string "active_origin" "$origin"
 
 	json_add_array "files"
 	# 列所有普通文件（不限扩展名）：用户改名成 xxx.conf 也得看得见
