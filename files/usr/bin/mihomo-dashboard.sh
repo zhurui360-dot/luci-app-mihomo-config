@@ -26,27 +26,109 @@ PROXY="${MIHOMO_CFG_PROXY:-}"
 GH_REPO=Zephyruso/zashboard
 # 路由器上装哪个包体积最合适：不带字体的最小包（2.8M），字体走浏览器本机
 GH_ASSET="${MIHOMO_CFG_UI_ASSET:-dist-no-fonts.zip}"
-GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/https://github.com https://gh-proxy.com/https://github.com}"
+GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/https://github.com https://gh-proxy.com/https://github.com https://ghproxy.net/https://github.com https://gh.llkk.cc/https://github.com https://github.moeyy.xyz/https://github.com https://hub.gitmirror.com/https://github.com https://kkgithub.com}"
 
 [ -d "$META_DIR" ] && [ -d "$BK" ] && [ -d "$WORK" ] || mkdir -p "$META_DIR" "$BK" "$WORK"
 
 # ---------- 工具 ----------
 
-curl_gh() {
-	if [ -n "$PROXY" ]; then
-		curl -sSL --connect-timeout 10 --max-time 600 -x "$PROXY" --retry 2 "$@"
+# ---------- GitHub 访问层：无代理 / 无 DNS 也能连 ----------
+# 见 mihomo-kernel.sh 里的同段注释：mihomo 一停，dnsmasq 上游 127.0.0.1#1053
+# 就变成黑洞，整网 DNS 全挂。这里三级兜底，保证「没代理也能装面板」。
+PUB_DNS="${MIHOMO_CFG_PUB_DNS:-223.5.5.5 119.29.29.29 1.1.1.1 8.8.8.8}"
+GH_CDN_HOSTS="objects.githubusercontent.com codeload.github.com raw.githubusercontent.com github-releases.githubusercontent.com release-assets.githubusercontent.com api.github.com"
+GH_FALLBACK_IPS="140.82.112.3 140.82.113.3 140.82.114.3 140.82.116.3 20.205.243.166"
+GH_TIMEOUT="${MIHOMO_CFG_GH_TIMEOUT:-600}"
+GH_BASE_CACHE=/tmp/.mihomo-ghbase
+
+dns_lookup() {
+	nslookup "$1" ${2:+"$2"} 2>/dev/null \
+		| sed -n 's/^Address:[[:space:]]*//p' \
+		| grep -E '^[0-9]+([.][0-9]+){3}$' \
+		| head -1
+}
+
+host_ip() {
+	_ip=$(dns_lookup "$1")
+	[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+	for _d in $PUB_DNS; do
+		_ip=$(dns_lookup "$1" "$_d")
+		[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+	done
+	return 1
+}
+
+arg_host() {
+	for _a in "$@"; do
+		case "$_a" in
+			http://*|https://*)
+				echo "$_a" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#/.*##' -e 's#:.*##'
+				return 0 ;;
+		esac
+	done
+	return 1
+}
+
+GH_MODE=get
+curl_gh() { GH_MODE=get; _gh_curl "$@"; }
+
+curl_head() {
+	GH_MODE=head
+	_gh_curl "$@"
+	_r=$?
+	GH_MODE=get
+	return $_r
+}
+
+_run_curl() {
+	_ex="$1"; shift
+	if [ "$GH_MODE" = head ]; then
+		_fl="-sI --connect-timeout 5 --max-time 20"
 	else
-		curl -sSL --connect-timeout 10 --max-time 600 --retry 2 "$@"
+		_fl="-sSL --connect-timeout 5 --max-time $GH_TIMEOUT --retry 1"
+	fi
+	if [ -n "$PROXY" ]; then
+		curl $_fl -x "$PROXY" $_ex "$@" 2>/dev/null
+	else
+		curl $_fl $_ex "$@" 2>/dev/null
 	fi
 }
 
-curl_head() {
-	if [ -n "$PROXY" ]; then
-		curl -sI --connect-timeout 10 --max-time 25 -x "$PROXY" "$@"
-	else
-		curl -sI --connect-timeout 10 --max-time 25 "$@"
+_gh_curl() {
+	_run_curl "" "$@"
+	[ $? -eq 0 ] && return 0
+
+	_h=$(arg_host "$@")
+	_rs=""
+	for _x in $_h $GH_CDN_HOSTS; do
+		_ip=$(host_ip "$_x") || continue
+		_rs="$_rs --resolve $_x:443:$_ip --resolve $_x:80:$_ip"
+	done
+
+	if [ -n "$_rs" ]; then
+		_run_curl "$_rs" "$@"
+		[ $? -eq 0 ] && return 0
 	fi
+
+	if [ "$_h" = "github.com" ]; then
+		for _ip in $GH_FALLBACK_IPS; do
+			_run_curl "--resolve github.com:443:$_ip --resolve github.com:80:$_ip" "$@"
+			[ $? -eq 0 ] && return 0
+		done
+	fi
+	return 1
 }
+
+gh_bases() {
+	_lb=$(cat "$GH_BASE_CACHE" 2>/dev/null)
+	[ -n "$_lb" ] && printf '%s ' "$_lb"
+	for _b in $GH_DOWNLOAD_BASES; do
+		[ "$_b" = "$_lb" ] && continue
+		printf '%s ' "$_b"
+	done
+}
+
+gh_base_hit() { printf '%s' "$1" > "$GH_BASE_CACHE" 2>/dev/null; }
 
 json_esc() {
 	echo "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
@@ -85,11 +167,11 @@ ui_dir() {
 latest_ver() {
 	round=1
 	while [ "$round" -le 2 ]; do
-		for base in $GH_DOWNLOAD_BASES; do
+		for base in $(gh_bases); do
 			tag=$(curl_head -o /dev/null -w '%{redirect_url}' \
 				"${base}/${GH_REPO}/releases/latest" 2>/dev/null \
 				| sed -n 's#.*/releases/tag/##p' | head -1)
-			[ -n "$tag" ] && { echo "$tag"; return 0; }
+			[ -n "$tag" ] && { gh_base_hit "$base"; echo "$tag"; return 0; }
 		done
 		round=$((round + 1))
 		[ "$round" -le 2 ] && sleep 1
@@ -182,7 +264,12 @@ cmd_info() {
 cmd_check() {
 	tag=$(latest_ver)
 	if [ -z "$tag" ]; then
-		printf '{"ok":false,"error":"取不到最新版 tag（GitHub 不可达，换个镜像源再试）"}\n'
+		if [ -n "$(dns_lookup github.com)" ]; then
+			_why="GitHub 与全部镜像均不可达（DNS 正常，可能链路被墙）"
+		else
+			_why="系统 DNS 已失效（dnsmasq 上游仍指向 127.0.0.1#1053？），公共 DNS 与镜像也不通"
+		fi
+		printf '{"ok":false,"error":"取不到最新版 tag：%s"}\n' "$_why"
 		exit 0
 	fi
 	cur=$(ui_ver_now)
@@ -406,12 +493,13 @@ cmd_install() {
 	out="$WORK/$GH_ASSET"
 	got=""
 	tried=""
-	for base in $GH_DOWNLOAD_BASES; do
+	for base in $(gh_bases); do
 		url="${base}/${GH_REPO}/releases/download/${target}/${GH_ASSET}"
 		echo "GET $url"
 		code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
 		if [ "$code" = "200" ] && [ -s "$out" ]; then
-			got="$out"; echo "已下载: $(stat -c %s "$out" 2>/dev/null) 字节"
+			got="$out"; gh_base_hit "$base"
+			echo "已下载: $(stat -c %s "$out" 2>/dev/null) 字节"
 			break
 		fi
 		tried="$tried

@@ -26,7 +26,7 @@ from adb_writer import write_package
 # ---------------------------------------------------------------- 包元数据
 
 PKG_NAME = "luci-app-mihomo-config"
-PKG_VERSION = "0.0.002"
+PKG_VERSION = "0.0.003"
 PKG_RELEASE = "1"
 PKG_LICENSE = "MIT"
 PKG_MAINTAINER = "zhurui360"

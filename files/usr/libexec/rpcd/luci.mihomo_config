@@ -74,11 +74,16 @@ m_status() {
 m_files() {
 	json_init
 	json_add_object "result"
+	# 把目录一起回给前端：列表空的时候页面上直接告诉用户该往哪放文件，
+	# 而不是干巴巴一句「还没有配置文件」
+	json_add_string "dir" "$DIR"
 	json_add_array "files"
 	local f n sz mt
+	# 列所有普通文件（不限扩展名）：用户改名成 xxx.conf 也得看得见
 	for f in "$DIR"/*; do
 		[ -f "$f" ] || continue
 		n=${f##*/}
+		case "$n" in .*) continue ;; esac
 		# stat 一次 lstat，别用 `wc -c <`（busybox 会流式读完整个文件）
 		sz=$(stat -c %s "$f" 2>/dev/null)
 		mt=$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)

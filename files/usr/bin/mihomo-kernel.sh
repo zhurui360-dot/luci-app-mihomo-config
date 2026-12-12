@@ -29,7 +29,8 @@ GH_ALPHA_TAG=Prerelease-Alpha
 
 # 下载源: 官方在前, 镜像兜底(国内直连 GitHub release 经常挂)
 # 可用 MIHOMO_CFG_GH_BASES="https://a https://b" 覆盖
-GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/https://github.com https://gh-proxy.com/https://github.com}"
+# 全部按 "<base>/<owner>/<repo>/releases/..." 拼，所以 kkgithub 这种整站镜像也能直接塞进来
+GH_DOWNLOAD_BASES="${MIHOMO_CFG_GH_BASES:-https://github.com https://ghfast.top/https://github.com https://gh-proxy.com/https://github.com https://ghproxy.net/https://github.com https://gh.llkk.cc/https://github.com https://github.moeyy.xyz/https://github.com https://hub.gitmirror.com/https://github.com https://kkgithub.com}"
 
 # ---------- 工具 ----------
 
@@ -43,22 +44,124 @@ fsize() {
 	stat -c %s "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d ' ' || echo 0
 }
 
-curl_gh() {
-	if [ -n "$PROXY" ]; then
-		curl -sSL --connect-timeout 10 --max-time 300 -x "$PROXY" --retry 2 "$@"
+# ---------- GitHub 访问层：无代理 / 无 DNS 也能连 ----------
+# 真实故障场景（实测）：路由器停掉 mihomo 后，/etc/config/dhcp 里还挂着
+#   list server '127.0.0.1#1053'
+# 也就是全 LAN 的 DNS 都被钉在 mihomo 自己的 DNS 上；内核一停，整网 DNS 变砖，
+# curl 一律 "Could not resolve"，连镜像域名都解析不出来，换多少镜像都没用。
+# 所以这里不信任系统解析，三级兜底：
+#   1) 系统 DNS 能解析就直接走（最快，什么都不改）；
+#   2) 解析不了 -> 问公共 DNS 要 IP，用 curl --resolve 钉住再请求；
+#   3) 公共 DNS 也不通（纯离线/内网隔离）-> 用 github.com 内置 IP 列表硬撞。
+PUB_DNS="${MIHOMO_CFG_PUB_DNS:-223.5.5.5 119.29.29.29 1.1.1.1 8.8.8.8}"
+
+# GitHub 的下载会 302 到这些 CDN 域名，--resolve 要一起钉，
+# 否则第一跳成功、跟随时又去查 DNS，照样断在中间。
+GH_CDN_HOSTS="objects.githubusercontent.com codeload.github.com raw.githubusercontent.com github-releases.githubusercontent.com release-assets.githubusercontent.com api.github.com"
+
+# github.com 直连 IP 兜底（常用段；证书按域名校验，钉 IP 不影响 TLS）
+GH_FALLBACK_IPS="140.82.112.3 140.82.113.3 140.82.114.3 140.82.116.3 20.205.243.166"
+
+GH_TIMEOUT="${MIHOMO_CFG_GH_TIMEOUT:-600}"
+GH_BASE_CACHE=/tmp/.mihomo-ghbase
+
+# 只取第一个 A 记录。busybox nslookup 的 Server 行是 "Address: 1.1.1.1:53"，
+# 带端口，下面的正则只认纯 IPv4，顺手就把它滤掉了。
+dns_lookup() {
+	nslookup "$1" ${2:+"$2"} 2>/dev/null \
+		| sed -n 's/^Address:[[:space:]]*//p' \
+		| grep -E '^[0-9]+([.][0-9]+){3}$' \
+		| head -1
+}
+
+# 先系统 DNS，再公共 DNS
+host_ip() {
+	_ip=$(dns_lookup "$1")
+	[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+	for _d in $PUB_DNS; do
+		_ip=$(dns_lookup "$1" "$_d")
+		[ -n "$_ip" ] && { echo "$_ip"; return 0; }
+	done
+	return 1
+}
+
+# 从 curl 参数里挑出 URL 的 host
+arg_host() {
+	for _a in "$@"; do
+		case "$_a" in
+			http://*|https://*)
+				echo "$_a" | sed -e 's#^[A-Za-z][A-Za-z0-9+.-]*://##' -e 's#/.*##' -e 's#:.*##'
+				return 0 ;;
+		esac
+	done
+	return 1
+}
+
+GH_MODE=get
+curl_gh() { GH_MODE=get; _gh_curl "$@"; }
+
+# HEAD 模式不跟 302（要读 Location），失败后恢复默认模式
+curl_head() {
+	GH_MODE=head
+	_gh_curl "$@"
+	_r=$?
+	GH_MODE=get
+	return $_r
+}
+
+_run_curl() {
+	_ex="$1"; shift
+	if [ "$GH_MODE" = head ]; then
+		_fl="-sI --connect-timeout 5 --max-time 20"
 	else
-		curl -sSL --connect-timeout 10 --max-time 300 --retry 2 "$@"
+		_fl="-sSL --connect-timeout 5 --max-time $GH_TIMEOUT --retry 1"
+	fi
+	if [ -n "$PROXY" ]; then
+		curl $_fl -x "$PROXY" $_ex "$@" 2>/dev/null
+	else
+		curl $_fl $_ex "$@" 2>/dev/null
 	fi
 }
 
-# 只取响应头（HEAD），用于读 302 的 Location
-curl_head() {
-	if [ -n "$PROXY" ]; then
-		curl -sI --connect-timeout 10 --max-time 25 -x "$PROXY" "$@"
-	else
-		curl -sI --connect-timeout 10 --max-time 25 "$@"
+_gh_curl() {
+	# 1) 常规
+	_run_curl "" "$@"
+	[ $? -eq 0 ] && return 0
+
+	_h=$(arg_host "$@")
+	_rs=""
+	for _x in $_h $GH_CDN_HOSTS; do
+		_ip=$(host_ip "$_x") || continue
+		_rs="$_rs --resolve $_x:443:$_ip --resolve $_x:80:$_ip"
+	done
+
+	# 2) 钉 IP 重发（同时解决 DNS 被污染 / 被墙）
+	if [ -n "$_rs" ]; then
+		_run_curl "$_rs" "$@"
+		[ $? -eq 0 ] && return 0
 	fi
+
+	# 3) github.com 内置 IP，公共 DNS 也挂的时候用
+	if [ "$_h" = "github.com" ]; then
+		for _ip in $GH_FALLBACK_IPS; do
+			_run_curl "--resolve github.com:443:$_ip --resolve github.com:80:$_ip" "$@"
+			[ $? -eq 0 ] && return 0
+		done
+	fi
+	return 1
 }
+
+# 最近一次成功的下载源排最前，省得每次从第一个开始白等
+gh_bases() {
+	_lb=$(cat "$GH_BASE_CACHE" 2>/dev/null)
+	[ -n "$_lb" ] && printf '%s ' "$_lb"
+	for _b in $GH_DOWNLOAD_BASES; do
+		[ "$_b" = "$_lb" ] && continue
+		printf '%s ' "$_b"
+	done
+}
+
+gh_base_hit() { printf '%s' "$1" > "$GH_BASE_CACHE" 2>/dev/null; }
 
 # 设备架构识别，按可信度依次尝试：
 #   1. /etc/openwrt_release 的 DISTRIB_ARCH —— 最准。iStoreOS / OpenWrt 都会写，
@@ -248,11 +351,11 @@ gh_latest_tag() {
 	round=1
 	# 两轮重试：首次装插件时刚拉起 curl，DNS/TLS 偶发失败会让内核整装白跑
 	while [ "$round" -le 2 ]; do
-		for base in $GH_DOWNLOAD_BASES; do
+		for base in $(gh_bases); do
 			tag=$(curl_head -o /dev/null -w '%{redirect_url}' \
 				"${base}/${repo}/releases/latest" 2>/dev/null \
 				| sed -n 's#.*/releases/tag/##p' | head -1)
-			[ -n "$tag" ] && { echo "$tag"; return 0; }
+			[ -n "$tag" ] && { gh_base_hit "$base"; echo "$tag"; return 0; }
 		done
 		round=$((round + 1))
 		[ "$round" -le 2 ] && sleep 1
@@ -264,10 +367,11 @@ gh_latest_tag() {
 # 走 releases/expanded_assets/<tag> 这个 HTML 片段，同样不碰 API。
 gh_assets_of() {
 	repo="$1"; tag="$2"
-	for base in $GH_DOWNLOAD_BASES; do
-		html=$(curl_gh --connect-timeout 10 --max-time 60 \
+	for base in $(gh_bases); do
+		html=$(curl_gh --connect-timeout 5 --max-time 60 \
 			"${base}/${repo}/releases/expanded_assets/${tag}" 2>/dev/null)
 		[ -n "$html" ] || continue
+		gh_base_hit "$base"
 		printf '%s' "$html" \
 			| tr '<' '\n' \
 			| sed -n 's#.*releases/download/[^/]*/\([^"/?]*\)".*#\1#p' \
@@ -363,7 +467,14 @@ cmd_check() {
 	arch=$(detect_arch)
 	tag=$(gh_latest_tag)
 	if [ -z "$tag" ]; then
-		printf '{"ok":false,"error":"取不到最新正式版 tag（GitHub 不可达，可换镜像或本地安装）"}\n'
+		# 把 DNS 状态直接说出来：绝大多数「连不上 GitHub」其实是 dnsmasq 上游
+		# 还钉在 127.0.0.1#1053，而 mihomo 已经停了
+		if [ -n "$(dns_lookup github.com)" ]; then
+			_why="GitHub 与全部镜像均不可达（DNS 正常，可能是链路被墙）"
+		else
+			_why="系统 DNS 已失效（dnsmasq 上游仍指向 127.0.0.1#1053？），公共 DNS 与镜像也不通"
+		fi
+		printf '{"ok":false,"error":"取不到最新正式版 tag：%s。可改用本地上传安装。"}\n' "$_why"
 		exit 0
 	fi
 	avail=""
@@ -550,12 +661,13 @@ cmd_official() {
 			realver="$tag"
 		fi
 		out="$WORK/$name"
-		for base in $GH_DOWNLOAD_BASES; do
+		for base in $(gh_bases); do
 			url="${base}/${GH_REPO}/releases/download/${tag}/${name}"
 			echo "GET $url"
 			code=$(curl_gh -o "$out" -w '%{http_code}' "$url" 2>/dev/null)
 			if [ "$code" = "200" ] && [ -s "$out" ]; then
 				got="$out"
+				gh_base_hit "$base"
 				echo "已下载: $name ($(fsize "$out") 字节)"
 				break
 			fi

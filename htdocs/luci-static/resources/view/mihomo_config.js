@@ -645,10 +645,29 @@ return view.extend({
 		/* ---------------- 文件列表 ---------------- */
 		var tbody = E('tbody', {});
 		var cfgPillText = E('span', {}, '0 份');
+		var cfgDirNote = E('div', { 'class': 'mc-note' },
+			'配置目录：' + (st.dir || '/etc/mihomo/profiles'));
+
+		/* RPC 失败时别再假装「还没有配置文件」——那会让用户以为文件丢了。
+		   明确报错 + 目录路径 + 刷新按钮，一眼能判断是空目录还是接口挂了。 */
+		function listError(msg) {
+			while (tbody.firstChild) tbody.removeChild(tbody.firstChild);
+			tbody.appendChild(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td', colspan: 4 }, [
+					E('div', { 'class': 'mc-empty' }, [
+						E('div', { 'class': 'mc-empty-title', style: 'color:#c00' }, '配置文件列表读取失败'),
+						E('div', { 'class': 'mc-empty-sub' },
+							String(msg || '未知错误') + ' —— 点「刷新」重试')
+					])
+				])
+			]));
+		}
 
 		function refresh() {
 			return callFiles().then(function(r) {
-				var files = (r && r.files) || [];
+				/* 兼容两种返回形状：r.files（expect 已剥壳）和 r.result.files（裸 JSON-RPC） */
+				var files = (r && (r.files || (r.result && r.result.files))) || [];
+				if (r && r.dir) cfgDirNote.textContent = '配置目录：' + r.dir;
 				var total = 0;
 
 				files.forEach(function(f) { total += parseInt(f.size || 0, 10); });
@@ -662,7 +681,9 @@ return view.extend({
 						E('td', { 'class': 'td', colspan: 4 }, [
 							E('div', { 'class': 'mc-empty' }, [
 								E('div', { 'class': 'mc-empty-title' }, '还没有配置文件'),
-								E('div', { 'class': 'mc-empty-sub' }, '在上面选一个 .yaml 上传，或者先放一份进去')
+								E('div', { 'class': 'mc-empty-sub' },
+									'往 ' + (r && r.dir ? r.dir : '/etc/mihomo/profiles')
+									+ ' 里放 .yaml，或在上面选文件上传')
 							])
 						])
 					]));
@@ -699,6 +720,11 @@ return view.extend({
 						])
 					]));
 				});
+			}, function(err) {
+				cfgVal.textContent = '—';
+				cfgSub.textContent = '读取失败';
+				cfgPillText.textContent = '读取失败';
+				listError(err && (err.message || err));
 			});
 		}
 
@@ -749,8 +775,13 @@ return view.extend({
 			E('div', { 'class': 'mc-field' }, [
 				upFile,
 				upName,
-				E('button', { 'class': 'cbi-button cbi-button-action', click: ui.createHandlerFn(self, doUpload) }, '上传')
+				E('button', { 'class': 'cbi-button cbi-button-action', click: ui.createHandlerFn(self, doUpload) }, '上传'),
+				E('button', { 'class': 'cbi-button cbi-button-neutral', click: ui.createHandlerFn(self, function() {
+					var b = this;
+					return busy(b, '刷新中...', function() { return refresh(); });
+				}) }, '刷新')
 			]),
+			cfgDirNote,
 			E('div', { 'class': 'mc-table-wrap' }, [ table ]),
 			editor
 		]);
