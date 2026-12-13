@@ -2,6 +2,9 @@
 
 OpenWrt / iStoreOS 上的 mihomo（Clash.Meta）管理插件。装完之后在 LuCI 里能管理多份配置、启停内核、在线升级内核、在线升级 Web 面板。
 
+配置不会写？配套一个网页生成器 <https://seagull.985.us.ci>，填个订阅链接出 `config.yaml`，
+下载后拖进插件就完事 —— 见「[配置从哪来：配合 Seagull YAML Studio](#配置从哪来配合-seagull-yaml-studio)」。
+
 ## 界面
 
 一屏四块，从上到下按「你现在要看什么」排：
@@ -26,6 +29,77 @@ OpenWrt / iStoreOS 上的 mihomo（Clash.Meta）管理插件。装完之后在 L
 
 > 编码器是三级兜底：`base64` 命令 → `openssl base64 -A` → 纯 awk 实现。
 > iStoreOS 上实测 `base64` 命令没装、busybox 也没编这个 applet，只有 openssl。
+
+## 配置从哪来：配合 Seagull YAML Studio
+
+`config.yaml` 不用一行行手写。配套的生成器在这：
+
+**<https://seagull.985.us.ci>** —— Seagull YAML Studio
+
+纯前端单页，不用装、不用登录、不用把订阅交给任何人：所有解析和 YAML 生成都在你浏览器里跑，
+订阅地址只存在本地 `localStorage`，页脚原话「不上传任何订阅」。
+
+### 从订阅到跑起来，五步
+
+1. 打开 <https://seagull.985.us.ci>，右上角点 **⚡ 一键生成**
+2. 填机场订阅地址，拉取方式选 **provider**（理由见下），「生成配置 →」
+3. 点 **下载 config.yaml**
+4. 回到 LuCI「服务 → Mihomo」→ 配置文件 → 把 `config.yaml` 拖进拖拽区
+   （或点上传区选文件）。**「保存为」留空就用原文件名**
+5. 列表里点这份配置的 **切换**
+
+「切换」是先 `PUT /configs` 热加载（不断流），成功后把文件拷成 `/etc/mihomo/config.yaml` ——
+所以重启后还是它，不会变回老配置。原来那份不会被删，点它的「切换」随时换回来。
+
+> 上传同名文件会**直接覆盖**，没有二次确认。profiles 里已经有 `config.yaml` 的话，
+> 建议在第 4 步的「保存为」里改成能认出来的名字，比如 `seagull-花云.yaml`。
+> 中文、空格、emoji 都合法，只挡路径穿越和双引号（见「文件名规则」）。
+
+### provider 还是 inline
+
+| 模式 | 谁去拉订阅 | 什么时候用 |
+|---|---|---|
+| **provider** | mihomo 核心自己拉，按 `interval` 定时更新 | 路由器上的默认选择。节点跟着机场更新走，不用隔几天重新生成一遍 |
+| inline | 浏览器拉下来解析，节点写死进 `proxies` | 想在生成器里先看到节点列表、挑节点、改名时用；机场按 UA 拦或没给 CORS 头就拉不动 |
+
+选 provider 之后，生成的 YAML 里 **`proxies` 段是空的**，这是正常的 ——
+节点由 `proxy-providers` 运行时拉取。别以为生成失败，又去重下一遍。
+
+### 生成器管不到的，插件在切换时补上
+
+生成器只管出一份「能跑」的 YAML，跟路由器环境相关的那几行由插件在 `apply` 里补
+（`mihomo-config.sh` 的 `sanitize`，幂等：缺哪补哪，已有的行原样不动）：
+
+| 补什么 | 不补会怎样 |
+|---|---|
+| `global-ua: "clash-verge/v1.7.7"` | 机场按 User-Agent 协商格式，默认 UA 回 base64 的 v2ray 链接，provider 一个节点都解析不出来 |
+| `external-controller: 127.0.0.1:9090` | 插件调不到 mihomo 的 API，切配置、查状态、看流量全废 |
+| `external-ui: ui` | `/etc/mihomo/ui` 里面板文件装着，页面照样 404 |
+| `nameserver` 里补 `223.5.5.5` / `119.29.29.29` | DNS 段只有被墙的 DoH 时，mihomo 自己解析不了订阅域名，provider 更新报 `dns resolve failed` |
+
+`secret` 只在你 UCI 里配了才补，没配就不动 —— 补一个空 secret 反而会跟面板对不上。
+
+### 路由器上要复查的两个默认值
+
+生成器的默认值是按**桌面端 TUN** 调的，搬到 OpenWrt 上这两处按你的用法看一眼：
+
+| 位置 | 默认 | 路由器上怎么办 |
+|---|---|---|
+| 08 高级 / TUN | 开启 | 用 `redirect` / `tproxy` 透明代理、或者只想让 LAN 设备手动指代理的话，**关掉**。开着 TUN 又没配好路由，容易跟 `fw4` 打架 |
+| 06 DNS / 监听 | `0.0.0.0:1053` | 跟你 `dnsmasq` 上游指过来的地址保持一致（常见是 `127.0.0.1:1053`）。别改成 `:53` 去跟 dnsmasq 抢端口 |
+
+拿不准就照默认往下跑，不会炸，只是不一定最优。改完记得重新生成、重新下载、重新上传。
+
+### 工程怎么存
+
+生成器把设置全放浏览器本地，换设备或清缓存就没了。三条路：
+
+- **导出工程** → `seagull-project.json`，最稳，换机器导回去就行
+- **分享链接** → 把整份工程编码进 URL 的 `#c=` 后面，粘到别的浏览器打开就是同一套配置；
+  超过 8000 字符页面会提示链接可能被截断，那种情况改走导出工程
+- 配置文件本身也在 `profiles/` 里躺着，插件页每行都有「下载」，可以随手存一份到电脑
+
+> 工程文件和分享链接里**含订阅地址**，别往公开的地方贴。
 
 ## 一键安装
 
@@ -115,7 +189,9 @@ mihomo-dashboard.sh install latest
 
 ## 功能
 
-- 多份 mihomo YAML 的查看 / 编辑 / 上传 / 一键切换（`PUT /configs` 热加载不断流）
+- 多份 mihomo YAML 的查看 / 编辑 / 上传 / 下载 / 一键切换（`PUT /configs` 热加载不断流）
+- 切换时自动补 `global-ua` / `external-controller` / `external-ui` / 国内 DNS，机场订阅直接能用
+- 配套网页生成器 [Seagull YAML Studio](https://seagull.985.us.ci)，订阅链接一键出配置
 - mihomo 启停 / 重启 / 开机自启
 - 内核在线下载 / 升级 / 回滚，只选通道：`release`（最新 `vX.Y.Z`）或 `alpha`（滚动预发布）
 - zashboard 面板在线下载 / 升级 / 回滚，只装最新正式版
